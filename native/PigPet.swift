@@ -26,10 +26,18 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     var restored = false
     var metricsDirty = false
     var announcedApproval = false
+    var usingBundleFallback = false
+    var database: PetDatabase?
+    var loadingArchive = false
     var scale: CGFloat = 1
     var cardOpen = false
     var cardPixelHeight: CGFloat = 420
     var root: URL { Bundle.main.resourceURL!.appendingPathComponent("web") }
+    #if FEIFEI_LOCAL_BUILD
+    let readingOrigin = "http://127.0.0.1:8765"
+    #else
+    let readingOrigin = "https://feifei-finance-web.355343413.workers.dev"
+    #endif
     var pigW: CGFloat { basePigW * scale }
     var pigH: CGFloat { basePigH * scale }
 
@@ -42,6 +50,19 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let config = WKWebViewConfiguration()
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let dbURL = support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "local.feifei.finance.pet", isDirectory: true).appendingPathComponent("feifei.sqlite3")
+        do {
+            database = try PetDatabase(url: dbURL)
+        } catch {
+            NSLog("肥肥财经本地数据库暂不可用：%@", String(describing: error))
+        }
+        if let database, let prefs = database.setting("preferences"),
+           let data = try? JSONSerialization.data(withJSONObject: prefs),
+           let json = String(data: data, encoding: .utf8) {
+            let script = "window.FEIFEI_NATIVE_PREFS = " + json.replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029") + ";"
+            config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         config.userContentController.add(self, name: "pet")
         web = WKWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")
@@ -59,8 +80,9 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         window.contentView = web
         window.isReleasedWhenClosed = false
         placeDefault(save: false)
-        let page = root.appendingPathComponent("app.html")
-        web.loadFileURL(URL(string: page.absoluteString + "?pet=1")!, allowingReadAccessTo: root)
+        // App resources are bundled; network content is refreshed independently.
+        // The native SQLite store remains available without a network connection.
+        useBundledFallback()
         window.orderFrontRegardless()
         buildMenu()
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -71,7 +93,11 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     func buildMenu() {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        #if FEIFEI_LOCAL_BUILD
+        status.button?.title = "肥肥·本地"
+        #else
         status.button?.title = "肥肥"
+        #endif
         let menu = NSMenu()
         add(menu, "打开简报", #selector(openWeb))
         add(menu, "显示或隐藏", #selector(togglePet))
@@ -159,6 +185,7 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     func saveOrigin() {
+        if database?.saveSetting("position", value: ["x": Double(window.frame.origin.x), "y": Double(window.frame.origin.y)]) == true { return }
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "petHasOrigin")
         defaults.set(Double(window.frame.origin.x), forKey: "petOriginX")
@@ -169,9 +196,14 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         guard !restored else { return }
         restored = true
         let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: "petHasOrigin") else { return }
         var frame = window.frame
-        frame.origin = NSPoint(x: defaults.double(forKey: "petOriginX"), y: defaults.double(forKey: "petOriginY"))
+        if let position = database?.setting("position"), let x = position["x"] as? Double, let y = position["y"] as? Double {
+            frame.origin = NSPoint(x: x, y: y)
+        } else {
+            guard defaults.bool(forKey: "petHasOrigin") else { return }
+            frame.origin = NSPoint(x: defaults.double(forKey: "petOriginX"), y: defaults.double(forKey: "petOriginY"))
+            _ = database?.saveSetting("position", value: ["x": Double(frame.origin.x), "y": Double(frame.origin.y)])
+        }
         if let screen = screenFor(frame) ?? NSScreen.main {
             frame.origin = clampOrigin(frame.origin, size: frame.size, screen: screen)
         }
@@ -254,16 +286,23 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     @objc func openWeb() { openBrief(period: nil) }
-    func openBrief(period: String?) {
-        var parts = URLComponents(url: root.appendingPathComponent("app.html"), resolvingAgainstBaseURL: false)!
-        if let period, period == "daily" {
-            parts.queryItems = [URLQueryItem(name: "period", value: period)]
+    func openBrief(period: String?, view: String? = nil, date: String? = nil) {
+        var parts = URLComponents(string: readingOrigin + "/app")!
+        var query: [URLQueryItem] = []
+        if let period, period == "daily" { query.append(URLQueryItem(name: "period", value: period)) }
+        if let view, ["reading", "history", "learning", "settings"].contains(view) {
+            query.append(URLQueryItem(name: "view", value: view))
         }
+        if view == "history", let date, date.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil {
+            query.append(URLQueryItem(name: "date", value: date))
+        }
+        if !query.isEmpty { parts.queryItems = query }
         if let url = parts.url { NSWorkspace.shared.open(url) }
     }
     @objc func togglePet() { window.isVisible ? window.orderOut(nil) : window.orderFrontRegardless() }
     @objc func resetPet() {
         UserDefaults.standard.set(false, forKey: "petHasOrigin")
+        _ = database?.removeSetting("position")
         scale = 1
         cardOpen = false
         placeDefault(save: false)
@@ -280,7 +319,9 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        guard message.frameInfo.isMainFrame,
+              let url = message.frameInfo.request.url, trustedPetPage(url),
+              let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
         switch type {
         case "dragStart":
             dragging = true
@@ -316,15 +357,61 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             cardOpen = flag(body["open"], false)
             if !dragging { resize(save: false) }
         case "web":
-            openBrief(period: body["period"] as? String)
+            openBrief(period: body["period"] as? String, view: body["view"] as? String, date: body["date"] as? String)
         case "reset":
             resetPet()
+        case "savePreferences":
+            if url.isFileURL, let prefs = body["preferences"] as? [String: Any] {
+                _ = database?.saveSetting("preferences", value: prefs)
+            }
+        case "saveQuote":
+            if url.isFileURL, let code = body["code"] as? String, let asOf = body["asOf"] as? String, let raw = body["body"] as? String {
+                _ = database?.saveQuote(code: code, asOf: asOf, body: raw)
+            }
+        case "saveIssues":
+            if url.isFileURL, let issues = body["issues"] as? [[String: Any]] {
+                for issue in issues { _ = database?.saveIssue(issue) }
+                publishArchive()
+            }
+        case "archive":
+            if url.isFileURL { fetchArchive() }
+        case "flash":
+            if url.isFileURL, let id = body["id"] as? Int { fetchFlash(id: id) }
         case "quotes":
             let codes = body["codes"] as? [String] ?? []
             fetchQuotes(codes)
+        case "marketReading":
+            guard let id = body["id"] as? Int else { return }
+            fetchMarketReading(id: id, sample: body["sample"] as? String)
         default:
             break
         }
+    }
+
+    func fetchMarketReading(id: Int, sample: String?) {
+        var url = URLComponents(string: readingOrigin + "/api/market-explain")!
+        #if FEIFEI_LOCAL_BUILD
+        let allowedSamples = ["mixed", "stale", "archive"]
+        #else
+        let allowedSamples = ["mixed", "stale"]
+        #endif
+        if let sample, allowedSamples.contains(sample) {
+            url.queryItems = [URLQueryItem(name: "sample", value: sample)]
+        }
+        let request = URLRequest(url: url.url!, timeoutInterval: 28)
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            var result: Any = NSNull()
+            if let data, let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                result = json
+            }
+            let payload = result
+            DispatchQueue.main.async {
+                self?.web.callAsyncJavaScript("window.onMarketReading(requestId, payload)",
+                    arguments: ["requestId": id, "payload": payload], in: nil, in: .page,
+                    completionHandler: nil)
+            }
+        }.resume()
     }
 
     func fetchQuotes(_ codes: [String]) {
@@ -339,7 +426,8 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             "980017": "https://yunhq.sse.com.cn:32042/v1/sz1/snap/980017"
         ]
         let jobs = codes.compactMap { code -> (String, URL)? in
-            guard let raw = allow[code], let url = URL(string: raw) else { return nil }
+            guard let raw = allow[code], let channel = URL(string: raw)?.pathComponents.dropFirst(2).first,
+                  let url = URL(string: readingOrigin + "/api/snap?channel=\(channel)&code=\(code)") else { return nil }
             return (code, url)
         }
         let group = DispatchGroup()
@@ -354,37 +442,115 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 guard let data, let http = response as? HTTPURLResponse, http.statusCode == 200,
                       let text = String(data: data, encoding: .utf8), text.contains("\"snap\"") else { return }
                 lock.lock()
-                rows.append(["code": code, "body": text])
+                rows.append(["code": code, "body": text, "cached": http.value(forHTTPHeaderField: "x-feifei-cache") == "1" ? "1" : "0"])
                 lock.unlock()
             }.resume()
         }
         group.notify(queue: .main) { [weak self] in
-            guard let self, let data = try? JSONSerialization.data(withJSONObject: rows),
-                  let json = String(data: data, encoding: .utf8) else { return }
-            self.web.evaluateJavaScript("window.onLiveQuotes(\(json))", completionHandler: nil)
+            guard let self else { return }
+            let stored = self.database?.quotes(codes: jobs.map { $0.0 }) ?? []
+            self.web.callAsyncJavaScript("window.onLiveQuotes(payload)", arguments: ["payload": stored + rows], in: nil, in: .page, completionHandler: nil)
         }
+    }
+
+    func publishArchive() {
+        guard let database else { return }
+        web.callAsyncJavaScript("window.onLocalArchive(payload)", arguments: ["payload": database.issues()], in: nil, in: .page, completionHandler: nil)
+    }
+
+    func fetchArchive() {
+        publishArchive()
+        guard !loadingArchive, let url = URL(string: readingOrigin + "/data/archive.json") else { return }
+        loadingArchive = true
+        if let statusURL = URL(string: readingOrigin + "/data/daily-status.json") {
+            URLSession.shared.dataTask(with: URLRequest(url: statusURL, timeoutInterval: 12)) { [weak self] data, response, _ in
+                guard let data, data.count < 100_000, (response as? HTTPURLResponse)?.statusCode == 200,
+                      let status = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
+                DispatchQueue.main.async {
+                    self?.web.callAsyncJavaScript("window.onNativeDailyStatus(payload)", arguments: ["payload": status], in: nil, in: .page, completionHandler: nil)
+                }
+            }.resume()
+        }
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 12)) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loadingArchive = false
+                guard let data, data.count < 5_000_000, (response as? HTTPURLResponse)?.statusCode == 200,
+                      let issues = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
+                // Validate in the bundled UI before persisting; no raw unverified HTML is rendered.
+                self.web.callAsyncJavaScript("window.onNativeArchive(payload)", arguments: ["payload": issues], in: nil, in: .page, completionHandler: nil)
+            }
+        }.resume()
+    }
+
+    func fetchFlash(id: Int) {
+        guard let url = URL(string: readingOrigin + "/api/brief") else { return }
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 12)) { [weak self] data, response, _ in
+            var payload: Any = NSNull()
+            if let data, data.count < 1_000_000, (response as? HTTPURLResponse)?.statusCode == 200,
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { payload = json }
+            DispatchQueue.main.async {
+                self?.web.callAsyncJavaScript("window.onNativeFlash(requestId, payload)", arguments: ["requestId": id, "payload": payload], in: nil, in: .page, completionHandler: nil)
+            }
+        }.resume()
+    }
+
+    func trustedPetPage(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.queryItems == [URLQueryItem(name: "pet", value: "1")] else { return false }
+        if url.isFileURL {
+            return url.standardizedFileURL.path == root.appendingPathComponent("app.html").standardizedFileURL.path
+        }
+        guard let origin = URLComponents(string: readingOrigin) else { return false }
+        return parts.scheme == origin.scheme && parts.host == origin.host && parts.port == origin.port
+            && parts.user == nil && parts.password == nil && ["/app", "/app.html"].contains(parts.path)
+    }
+
+    func useBundledFallback() {
+        guard !usingBundleFallback else { return }
+        usingBundleFallback = true
+        let page = root.appendingPathComponent("app.html")
+        web.loadFileURL(URL(string: page.absoluteString + "?pet=1")!, allowingReadAccessTo: root)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         publishLoginStatus()
     }
 
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { useBundledFallback() }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if (error as NSError).code != NSURLErrorCancelled { useBundledFallback() }
+    }
+
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if let url = action.request.url, ["https", "http"].contains(url.scheme ?? "") {
-            NSWorkspace.shared.open(url)
-            decisionHandler(.cancel)
-        } else {
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if action.targetFrame?.isMainFrame == true && trustedPetPage(url) {
             decisionHandler(.allow)
+            return
         }
+        if action.navigationType == .linkActivated && url.scheme == "https" {
+            NSWorkspace.shared.open(url)
+        }
+        decisionHandler(.cancel)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        if let url = action.request.url { NSWorkspace.shared.open(url) }
+        if action.navigationType == .linkActivated, let url = action.request.url, url.scheme == "https" {
+            NSWorkspace.shared.open(url)
+        }
         return nil
     }
 }
 
-let app = NSApplication.shared
-let controller = PetController()
-app.delegate = controller
-app.run()
+@main
+struct FeifeiApp {
+    static func main() {
+        let app = NSApplication.shared
+        let controller = PetController()
+        app.delegate = controller
+        withExtendedLifetime(controller) { app.run() }
+    }
+}

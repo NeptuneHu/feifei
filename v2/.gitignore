@@ -1,0 +1,20 @@
+.DS_Store
+dist/
+previews/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+.feifei-local/
+.kline-cache.json
+.tushare-token
+.wrangler/
+data/cache/
+*.log
+__pycache__/
+~$*
+
+# Cloud staging assets and account-specific Wrangler config
+deploy/
+wrangler.toml

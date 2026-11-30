@@ -6,6 +6,7 @@ import re
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
 from daily_report import prepare, CN
+from brief_store import publish_brief
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -60,12 +61,7 @@ def main():
     (archive / f'{args.date}.md').write_text(markdown + '\n', encoding='utf-8')
     if report:
         (archive / f'{args.date}.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-    serialized = json.dumps(payload, ensure_ascii=False, indent=2) + '\n'
-    encoded = json.dumps(payload, ensure_ascii=False).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026').replace('\u2028', '\\u2028').replace('\u2029', '\\u2029')
-    for name, body in [('brief.json', serialized), ('brief.js', 'window.FEIFEI_BRIEF = ' + encoded + ';\n')]:
-        temp = target / (name + '.tmp')
-        temp.write_text(body, encoding='utf-8')
-        temp.replace(target / name)
+    publish_brief(payload, target, ROOT / 'public/data' if target.resolve() == (ROOT / 'data').resolve() else None)
     print(f'已导入 {args.date} 科技与财经简报，保留正文和原始链接。')
 
 

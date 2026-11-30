@@ -14,6 +14,7 @@ from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
+from brief_store import publish_brief
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "data"
@@ -491,7 +492,7 @@ def sz_quote(code, expected, today):
 
 def main():
     previous = OUT_DIR / "brief.json"
-    if previous.exists() and json.loads(previous.read_text()).get("source") == "scheduled-tech-finance-report":
+    if previous.exists() and json.loads(previous.read_text()).get("source") in ("scheduled-tech-finance-report", "auto-eastmoney-deepseek"):
         print("当前内容来自定时任务。请使用 import-daily-brief.py 导入下一期，已有正文保留。")
         return 0
     now = datetime.now(CN).replace(microsecond=0)
@@ -528,12 +529,7 @@ def main():
         }},
         "quotes": quotes,
     }
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    encoded = encoded.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
-    encoded = encoded.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-    OUT_DIR.mkdir(exist_ok=True)
-    (OUT_DIR / "brief.json").write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (OUT_DIR / "brief.js").write_text("window.FEIFEI_BRIEF = " + encoded + ";\n", encoding="utf-8")
+    publish_brief(payload, OUT_DIR, ROOT / 'public/data')
     print(f"wrote {len(stories)} stories and {len(quotes)} quotes")
     return 0
 

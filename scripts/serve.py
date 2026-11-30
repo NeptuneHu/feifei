@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOW = {
@@ -28,6 +28,14 @@ ALLOW = {
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(ROOT), **kwargs)
+
+    def send_head(self):
+        # The legacy local preview must not serve .env or other hidden project credentials.
+        path = unquote(urlparse(self.path).path)
+        if any(part.startswith(".") for part in path.split("/")):
+            self.send_error(404)
+            return None
+        return super().send_head()
 
     def do_GET(self):
         parsed = urlparse(self.path)

@@ -6,6 +6,7 @@ const petMode = new URLSearchParams(location.search).has('pet');
 const bridge = (type, value = {}) => window.webkit?.messageHandlers?.pet?.postMessage({type, ...value});
 let saved = {};
 try { saved = JSON.parse(localStorage.getItem('feifei-preferences') || '{}') || {}; } catch {}
+if (native && window.FEIFEI_NATIVE_PREFS && typeof window.FEIFEI_NATIVE_PREFS === 'object') saved = window.FEIFEI_NATIVE_PREFS;
 let prefs = {
   notify: typeof saved.notify === 'boolean' ? saved.notify : true,
   quiet: typeof saved.quiet === 'boolean' ? saved.quiet : false,
@@ -25,20 +26,15 @@ const moods = {
   bad: {alt: '肥肥，市场偏冷', speech: '偏冷'},
   uncertain: {alt: '肥肥，涨跌互现', speech: '冷暖相间'}
 };
-const INDEX_FEED = [
-  {name: '上证指数', channel: 'sh1', code: '000001'},
-  {name: '深证成指', channel: 'sz1', code: '399001'},
-  {name: '创业板指', channel: 'sz1', code: '399006'}
-];
+const {indexFeeds: INDEX_FEED, marketMood, snapshotIssue} = window.FEIFEI_MARKET;
 const liveByName = new Map();
 const HOSTS = new Set(['www.stats.gov.cn', 'www.pbc.gov.cn', 'www.federalreserve.gov', 'yunhq.sse.com.cn', 'www.szse.cn']);
-const QUOTE_NAMES = ['上证指数', '深证成指', '创业板指'];
+const QUOTE_NAMES = INDEX_FEED.map(({name}) => name);
 const EASTMONEY_FLASH = 'https://np-weblist.eastmoney.com/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=20&req_trace=1710315450384';
 const FLASH_KEY = 'feifei-flash';
 let brief = null;
 let flashBrief = null;
 let flashTimer = 0;
-let tradeDates = null;
 let sectors = [];
 
 function allowedUrl(url) {
@@ -69,15 +65,31 @@ function validQuote(quote) {
   if (typeof quote.name !== 'string' || typeof quote.asOf !== 'string' || typeof quote.sourceName !== 'string') return false;
   return allowedUrl(quote.sourceUrl);
 }
+function cleanDigest(rows, day) {
+  if (!Array.isArray(rows) || rows.length > 20 || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return [];
+  const end = Date.parse(day + 'T14:00:00+08:00');
+  const seen = new Set();
+  return rows.filter(item => {
+    const id = String(item?.id || '');
+    const time = Date.parse(String(item?.publishedAt || '').replace(' ', 'T') + '+08:00');
+    if (!/^\d{14,24}$/.test(id) || seen.has(id) || eastmoneyHref(item?.url) !== 'https://finance.eastmoney.com/a/' + id + '.html' ||
+        !Number.isFinite(time) || time <= end - 86400000 || time > end ||
+        !['人工智能与科技','商业与财经'].includes(item.category) || !['domestic','international'].includes(item.scope) ||
+        !['title','excerpt','insight'].every(key => typeof item[key] === 'string' && item[key].trim() && item[key].length <= 300)) return false;
+    seen.add(id);
+    return true;
+  });
+}
 function acceptBrief(data) {
   if (!data || data.status !== 'published' || !data.editions) return null;
   const clean = (edition) => {
     if (!edition || (edition.status !== 'published' && edition.status !== 'not_published')) return null;
     const stories = Array.isArray(edition.stories) ? edition.stories.filter(validStory) : [];
     const markdown = typeof edition.markdown === 'string' ? edition.markdown.trim() : '';
-    if (edition.status === 'published' && !stories.length && !markdown) return null;
-    if (edition.status === 'not_published' && (stories.length || markdown)) return null;
-    return {status: edition.status, title: String(edition.title || ''), context: String(edition.context || ''), overview: String(edition.overview || ''), stories, markdown};
+    const digest = cleanDigest(edition.digest, String(data.date || data.generatedAt || '').slice(0, 10));
+    if (edition.status === 'published' && !stories.length && !markdown && !digest.length) return null;
+    if (edition.status === 'not_published' && (stories.length || markdown || digest.length)) return null;
+    return {status: edition.status, title: String(edition.title || ''), context: String(edition.context || ''), overview: String(edition.overview || ''), stories, markdown, digest, limitations: String(edition.limitations || '').slice(0, 1100)};
   };
   const previous = data.editions.daily || data.editions[data.activeEdition] || data.editions.noon;
   const daily = clean(previous);
@@ -117,11 +129,13 @@ function clockMinutes(value) {
   return match ? Number(match[1]) * 60 + Number(match[2]) : null;
 }
 function dueId(now = new Date()) {
-  const minutes = now.getHours() * 60 + now.getMinutes();
+  const bj = beijingParts(now);
+  const minutes = bj.hh * 60 + bj.mm;
+  const day = `${bj.y}-${String(bj.m).padStart(2,'0')}-${String(bj.d).padStart(2,'0')}`;
   const time = clockMinutes(prefs.dailyAt);
   if (time == null || minutes < time) return '';
-  if (!brief || brief.date !== dayKey(now)) return '';
-  return `${dayKey(now)}-daily`;
+  if (!brief || brief.date !== day) return '';
+  return `${day}-daily`;
 }
 function paintClocks() {
   const text = `每天 ${prefs.dailyAt} 提醒`;
@@ -130,8 +144,12 @@ function paintClocks() {
     if (document.activeElement !== node) node.value = prefs.dailyAt;
   });
 }
-function persist() {
+function savePreferences() {
   try { localStorage.setItem('feifei-preferences', JSON.stringify(prefs)); } catch {}
+  if (native) bridge('savePreferences', {preferences: prefs});
+}
+function persist() {
+  savePreferences();
   applyPrefs();
 }
 function applyPrefs() {
@@ -183,6 +201,27 @@ function sourceLink(url, label) {
   link.rel = 'noopener noreferrer';
   return link;
 }
+
+function openChat(item) {
+  if ($('#detail-dialog').open) $('#detail-dialog').close();
+  if (native) {
+    bridge('web', {view: 'reading'});
+    return;
+  }
+  if (isDesktop) desktop(false);
+  view('reading');
+  if (item && !window.FEIFEI_CHAT?.selectNews(item)) toast('肥肥还在回答上一条消息，请稍后再试。');
+}
+function chatAboutFlash(index) {
+  const item = visibleFlashItems()[index];
+  if (item) openChat(item);
+}
+function chatNewsButton(index, label = '让肥肥解读') {
+  const button = el('button', 'text-button story-chat-button', label);
+  button.type = 'button';
+  button.dataset.chatNews = String(index);
+  return button;
+}
 function showStory(index) {
   const story = edition()?.stories[index];
   if (!story) return;
@@ -193,7 +232,7 @@ function showStory(index) {
   dialog(story.title, body, story.publisher);
 }
 function shownIndex(name) {
-  return liveByName.get(name) || brief?.quotes.find((item) => item.name === name) || null;
+  return liveByName.get(name) || brief?.quotes.find((item) => item.name === name) || archivedIssues().flatMap(issue=>issue.quotes).find(item=>item.name===name) || null;
 }
 function showQuote(name) {
   const quote = shownIndex(name);
@@ -326,16 +365,22 @@ function eastmoneyHref(url) {
     return '';
   }
 }
+function visibleFlashItems() {
+  return Array.isArray(flashBrief?.items) ? flashBrief.items.filter(item => item && (item.title || item.summary)).slice(0, 7) : [];
+}
+function flashHref(item) { return eastmoneyHref(item.url) || (item.archived && allowedUrl(item.url) ? item.url : ''); }
+function flashPublisher(item) { return item.archived ? (item.publisher || '往期资料') : '东方财富'; }
 function showFlash(index) {
-  const item = flashBrief?.items?.[index];
+  const item = visibleFlashItems()[index];
   if (!item) return;
   const body = el('div');
   const title = item.title || item.summary || '财经快讯';
   if (item.summary && item.summary !== title) body.append(el('p', null, item.summary));
-  body.append(el('p', null, `东方财富 · ${item.published_at || ''}`));
-  const href = eastmoneyHref(item.url);
+  body.append(el('p', null, `${flashPublisher(item)} · ${item.published_at || ''}`));
+  const href = flashHref(item);
   if (href) body.append(sourceLink(href, '打开原文 ↗'));
-  dialog(title, body, '东方财富');
+  if (!native) body.append(chatNewsButton(index));
+  dialog(title, body, flashPublisher(item));
 }
 function renderFlashStories(items) {
   const box = $('#stories');
@@ -344,12 +389,13 @@ function renderFlashStories(items) {
     const article = el('article', 'story');
     const top = el('div', 'story-top');
     const title = item.title || item.summary || '财经快讯';
-    top.append(el('span', 'story-number', String(index + 1).padStart(2, '0')), el('span', 'story-tag', '快讯'));
+    top.append(el('span', 'story-number', String(index + 1).padStart(2, '0')), el('span', 'story-tag', item.archived ? '往期资料' : '快讯'));
     const bottom = el('div', 'story-bottom');
     const actions = el('div', 'story-actions');
-    const href = eastmoneyHref(item.url);
+    const href = flashHref(item);
     if (href) actions.append(sourceLink(href, '查看原文 ↗'));
-    bottom.append(el('span', null, `东方财富 · ${item.published_at || ''}`), actions);
+    actions.append(chatNewsButton(index));
+    bottom.append(el('span', null, `${flashPublisher(item)} · ${item.published_at || ''}`), actions);
     article.append(top, el('h3', null, title));
     if (item.summary && item.summary !== title) article.append(el('p', null, item.summary));
     article.append(bottom);
@@ -368,10 +414,11 @@ function renderFlashPet(items) {
     record.dataset.source = String(index);
     node.append(el('b', null, title));
     if (item.summary && item.summary !== title) node.append(el('p', null, item.summary));
-    node.append(el('span', null, `东方财富 · ${item.published_at || ''}`));
-    const href = eastmoneyHref(item.url);
+    node.append(el('span', null, `${flashPublisher(item)} · ${item.published_at || ''}`));
+    const href = flashHref(item);
     if (href) node.append(sourceLink(href, '查看原文'));
     node.append(record);
+    if (!native) node.append(chatNewsButton(index, '解读'));
     box.append(node);
   });
   window.FEIFEI_MOTION?.list(box, '.pet-item', box.closest('.pet-scroll'), showFlash);
@@ -391,7 +438,7 @@ function paintFlash() {
     pet.replaceChildren(el('p', 'story-empty', '正在读取财经快讯。'));
     return;
   }
-  const items = Array.isArray(flashBrief.items) ? flashBrief.items.filter((item) => item && (item.title || item.summary)).slice(0, 7) : [];
+  const items = visibleFlashItems();
   if (!flashBrief.ok || !items.length) {
     const message = flashBrief.message || '财经快讯暂不可用。';
     $('#brief-context').textContent = '东方财富';
@@ -401,9 +448,17 @@ function paintFlash() {
     pet.replaceChildren(el('p', 'story-empty', message));
     return;
   }
-  const when = String(flashBrief.as_of || '').replace('T', ' ').slice(0, 16);
-  $('#brief-context').textContent = flashBrief.from_cache ? '本地缓存' : '东方财富';
-  $('#brief-stamp').textContent = when ? `${when} 更新` : '';
+  const instant = Date.parse(flashBrief.as_of || '');
+  const when = Number.isFinite(instant) ? new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false}).format(new Date(instant)) : '';
+  if (flashBrief.archive) {
+    $('#brief-title').textContent = '往期财经资料';
+    $('#pet-title').textContent = '往期财经资料';
+    $('#pet-demo').textContent = '非今日新闻';
+    $('#brief-context').textContent = '当前快讯暂不可用 · 往期已核对资料';
+  } else {
+    $('#brief-context').textContent = flashBrief.from_cache ? (flashBrief.fetched_on === shanghaiToday() ? '本地快讯缓存' : `往期快讯缓存 · ${flashBrief.fetched_on || '日期未标注'}`) : '东方财富';
+  }
+  $('#brief-stamp').textContent = when ? `${when}（北京时间）` : '';
   $('#issue-mark').replaceChildren(document.createTextNode(String(items.length)), el('small', null, '条'));
   renderFlashStories(items);
   renderFlashPet(items);
@@ -422,27 +477,6 @@ function readFlashCache() {
 }
 function writeFlashCache(data) {
   try { localStorage.setItem(FLASH_KEY, JSON.stringify(data)); } catch {}
-}
-async function loadTradeDates() {
-  if (tradeDates) return tradeDates;
-  try {
-    const res = await fetch('data/trade-dates.json', {cache: 'force-cache'});
-    const data = await res.json();
-    tradeDates = new Set(Array.isArray(data.dates) ? data.dates : []);
-  } catch {
-    tradeDates = new Set();
-  }
-  return tradeDates;
-}
-function isTradingDay(day) {
-  const weekday = beijingParts().weekday;
-  if (weekday === 0 || weekday === 6) return false;
-  if (!tradeDates || !tradeDates.size) return true;
-  let covers = false;
-  for (const item of tradeDates) {
-    if (String(item).startsWith(day.slice(0, 4))) { covers = true; break; }
-  }
-  return covers ? tradeDates.has(day) : true;
 }
 function flashItems(list) {
   const items = [];
@@ -464,37 +498,76 @@ function flashItems(list) {
 function useLocalFlash() {
   return location.protocol === 'file:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost';
 }
+let nativeFlashID = 0;
+const nativeFlashPending = new Map();
+window.onNativeFlash = (id, payload) => {
+  const callback = nativeFlashPending.get(id);
+  if (callback) callback(payload);
+};
+function fetchNativeFlash() {
+  return new Promise((resolve, reject) => {
+    const id = ++nativeFlashID;
+    const timer = setTimeout(() => {nativeFlashPending.delete(id); reject(new Error('timeout'));}, 13000);
+    nativeFlashPending.set(id, payload => {
+      clearTimeout(timer); nativeFlashPending.delete(id);
+      payload ? resolve(payload) : reject(new Error('unavailable'));
+    });
+    bridge('flash', {id});
+  });
+}
 async function fetchEastMoney(today) {
-  const res = await fetch(useLocalFlash() ? EASTMONEY_FLASH : '/api/brief', {cache: 'no-store'});
-  if (!res.ok) throw new Error(String(res.status));
-  const data = await res.json();
+  // Both the local Node preview and the deployed site provide the same-origin API.
+  // Direct fetch is retained only for old standalone local/file previews.
+  let data;
+  try {
+    if (native && location.protocol === 'file:') data = await fetchNativeFlash();
+    else {
+      const res = await fetch(location.protocol === 'file:' ? EASTMONEY_FLASH : '/api/brief', {cache: 'no-store'});
+      if (!res.ok) throw new Error(String(res.status));
+      data = await res.json();
+    }
+  } catch (error) {
+    if (!useLocalFlash() || location.protocol === 'file:') throw error;
+    const res = await fetch(EASTMONEY_FLASH, {cache: 'no-store'});
+    if (!res.ok) throw new Error(String(res.status));
+    data = await res.json();
+  }
   const items = Array.isArray(data.items) ? data.items : flashItems(data?.data?.fastNewsList || []);
   if (!items.length) throw new Error('empty');
   const saved = {ok: true, fetched_on: data.fetched_on || today, as_of: data.as_of || new Date().toISOString(), from_cache: false, items};
   writeFlashCache(saved);
   return saved;
 }
+function archivedFlash() {
+  const stories = brief?.editions?.daily?.stories || [];
+  if (!stories.length) return null;
+  return {ok: true, archive: true, from_cache: true, fetched_on: brief.date, as_of: brief.generatedAt,
+    items: stories.slice(0, 7).map(story => ({title: story.title, summary: story.text, publisher: story.publisher,
+      published_at: story.publishedAt, url: story.url, archived: true}))};
+}
 async function loadFlash() {
   clearTimeout(flashTimer);
   const today = shanghaiToday();
-  await loadTradeDates();
   const cached = readFlashCache();
-  const trading = isTradingDay(today);
-  if (cached?.items?.length && (!trading || cached.fetched_on === today)) {
+  const age = Date.now() - Date.parse(cached?.as_of || '');
+  const fresh = cached?.items?.length && cached.fetched_on === today && age >= 0 && age < 10 * 60_000;
+  if (fresh) {
     flashBrief = {...cached, ok: true, from_cache: true};
-  } else if (!trading) {
-    flashBrief = {ok: false, items: [], message: '今天不是交易日，还没有快讯缓存。'};
   } else {
+    // News continues on weekends; only the market itself takes a break.
+    if (!flashBrief && cached?.items?.length) {
+      flashBrief = {...cached, ok: true, from_cache: true};
+      paintFlash();
+    }
     try {
       flashBrief = await fetchEastMoney(today);
     } catch {
-      flashBrief = cached?.items?.length
-        ? {...cached, ok: true, from_cache: true}
-        : {ok: false, items: [], message: '财经快讯暂不可用。'};
+      flashBrief = cached?.items?.length ? {...cached, ok: true, from_cache: true}
+        : archivedFlash() || {ok: false, items: [], message: '财经快讯暂不可用。仍可以前往看盘学习金融知识。'};
     }
   }
   render();
-  flashTimer = setTimeout(loadFlash, flashBrief.ok ? 3600000 : 20000);
+  flashTimer = setTimeout(loadFlash, flashBrief.archive || !flashBrief.ok ? 120_000 : 10 * 60_000);
 }
 // Preserve the scheduled report's words and links without interpreting HTML.
 function renderDailyMarkdown(box, markdown, pet = false) {
@@ -639,28 +712,135 @@ function renderPet(current) {
   });
   window.FEIFEI_MOTION?.list(box, '.pet-item', box.closest('.pet-scroll'), showStory);
 }
+function archivedIssues() {
+  const rows = Array.isArray(window.FEIFEI_ARCHIVE) ? window.FEIFEI_ARCHIVE : [];
+  const issues = new Map();
+  for (const row of [...rows, window.FEIFEI_BRIEF]) {
+    const issue = acceptBrief(row);
+    if (issue?.editions?.daily?.status === 'published' && /^\d{4}-\d{2}-\d{2}$/.test(issue.date)) issues.set(issue.date, issue);
+  }
+  return [...issues.values()].sort((a, b) => b.date.localeCompare(a.date));
+}
 function renderArchive() {
   const list = $('#archive-list');
   if (!list) return;
   list.replaceChildren();
   const intro = $('#archive-intro');
-  if (!brief) {
-    if (intro) intro.textContent = '暂无往期。';
-    return;
-  }
-  if (intro) intro.textContent = '已发布期次。';
-  const day = brief.date.replaceAll('-', '.');
-  ['daily'].forEach((key) => {
-    const item = brief.editions[key];
-    if (!item || item.status !== 'published') return;
+  const issues = archivedIssues();
+  if (intro) intro.textContent = issues.length ? `共 ${issues.length} 期 · 最新已发布 ${issues[0].date}。尚未发布的日期不会显示。` : '暂无已发布简报。';
+  for (const issue of issues) {
     const button = el('button', 'archive-row');
     button.type = 'button';
-    button.dataset.archive = key;
+    button.dataset.archive = issue.date;
     const label = el('span');
-    label.append(document.createTextNode(day), el('small', null, '科技与财经简报'));
-    button.append(label, el('b', null, `${item.title} ↗`));
+    label.append(document.createTextNode(issue.date.replaceAll('-', '.')), el('small', null, '科技与财经简报'));
+    button.append(label, el('b', null, `${issue.editions.daily.title} ↗`));
     list.append(button);
+  }
+}
+function renderDigest(box, current) {
+  box.append(el('p', 'muted', current.context));
+  if (current.limitations) box.append(el('p', 'muted', current.limitations));
+  for (const category of ['人工智能与科技', '商业与财经']) {
+    const items = current.digest.filter(item => item.category === category);
+    if (!items.length) continue;
+    box.append(el('h3', 'digest-category', category));
+    for (const item of items) {
+      const article = el('article', 'story digest-item');
+      article.append(el('h3', null, item.title), el('p', null, item.excerpt + (item.truncated ? '…（摘录）' : '')),
+        el('p', 'digest-insight', '肥肥解读：' + item.insight),
+        el('p', 'muted', (item.scope === 'international' ? '国际' : '国内') + ' · 东方财富快讯 · ' + item.publishedAt),
+        sourceLink(item.url, '查看原文 ↗'));
+      box.append(article);
+    }
+  }
+}
+let dailyStatus = null;
+function paintDailyEntry() {
+  const today = shanghaiToday();
+  const issue = archivedIssues().find(row => row.date === today);
+  const edition = issue?.editions?.daily;
+  const state = dailyStatus?.date === today ? dailyStatus.phase : '';
+  let label = '每日 14:00 · 北京时间';
+  const notes = {collecting:'正在采集 · 请稍候',generating:'AI 正在整理 · 请稍候',retry_wait:'暂未生成 · 将自动重试',news_unavailable:'暂无可用新闻 · 将自动重试',retry_exhausted:'本期暂未发布 · 请检查接口',missing_key:'等待配置 AI 接口'};
+  if (edition) label = `${today} · ${edition.digest.length ? edition.digest.length + ' 条精选' : '已发布'}`;
+  else if (notes[state]) label = notes[state];
+  else if (beijingParts().hh >= 14) label = '本期尚未发布 · 每日 14:00';
+  $$('[data-daily-entry]').forEach(node => {
+    const button = node.querySelector('button');
+    const text = node.querySelector('small');
+    if (text) text.textContent = label;
+    if (button) {button.disabled = !issue; button.dataset.archive = issue ? today : '';}
   });
+}
+// Local archive rows are merged by publication date, never overwriting newer content.
+function mergeLocalArchive(rows) {
+  const issues = new Map();
+  for (const row of [...(window.FEIFEI_ARCHIVE || []), window.FEIFEI_BRIEF, ...(Array.isArray(rows) ? rows : [])]) {
+    const accepted = acceptBrief(row);
+    if (!accepted || !/^\d{4}-\d{2}-\d{2}$/.test(accepted.date) || accepted.editions.daily.status !== 'published') continue;
+    const old = issues.get(accepted.date);
+    if (!old || String(row.generatedAt) >= String(old.generatedAt)) issues.set(accepted.date, row);
+  }
+  const next = [...issues.values()].sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+  if (!next.length) return;
+  const changed = next.length !== (window.FEIFEI_ARCHIVE || []).length || next.some((row, i) => row.generatedAt !== window.FEIFEI_ARCHIVE?.[i]?.generatedAt);
+  window.FEIFEI_ARCHIVE = next;
+  window.FEIFEI_BRIEF = next[0];
+  if (changed || !brief) {brief = acceptBrief(next[0]); render(); checkReminder();}
+  paintDailyEntry();
+}
+window.onLocalArchive = mergeLocalArchive;
+window.onNativeDailyStatus = status => {
+  if (status && typeof status === "object") {dailyStatus = status; paintDailyEntry();}
+};
+window.onNativeArchive = rows => {
+  const accepted = (Array.isArray(rows) ? rows : []).filter(row => {
+    const issue = acceptBrief(row);
+    return issue && /^\d{4}-\d{2}-\d{2}$/.test(issue.date) && issue.editions.daily.status === 'published';
+  });
+  mergeLocalArchive(accepted);
+  if (accepted.length) bridge('saveIssues', {issues: accepted});
+};
+async function refreshDaily() {
+  if (native && location.protocol === 'file:') {bridge('archive'); return;}
+  if (location.protocol === 'file:') return;
+  try {
+    const result = await fetch('data/archive.json', {cache:'no-store'});
+    if (result.ok) {
+      const rows = await result.json();
+      if (Array.isArray(rows)) {
+        const latest = rows.filter(row => acceptBrief(row)).sort((a,b)=>String(b.date).localeCompare(String(a.date)))[0];
+        if (latest) {
+          const changed = latest.generatedAt !== window.FEIFEI_BRIEF?.generatedAt || rows.length !== (window.FEIFEI_ARCHIVE || []).length;
+          window.FEIFEI_ARCHIVE = rows;
+          window.FEIFEI_BRIEF = latest;
+          if (changed) {brief = acceptBrief(latest); render(); checkReminder();}
+        }
+      }
+    }
+  } catch {}
+  try {
+    const res = await fetch('data/daily-status.json', {cache:'no-store'});
+    if (res.ok) dailyStatus = await res.json();
+  } catch {}
+  paintDailyEntry();
+}
+function showArchive(day) {
+  const issue = archivedIssues().find(row => row.date === day);
+  if (!issue) return;
+  if (native) { bridge('web',{view:'history',date:day}); return; }
+  const current = issue.editions.daily;
+  const body = el('div');
+  if (current.digest.length) renderDigest(body, current);
+  else if (current.markdown) renderDailyMarkdown(body, current.markdown);
+  else for (const story of current.stories) {
+    const article = el('article', 'story');
+    article.append(el('h3', null, story.title), el('p', null, story.text),
+      el('p', 'muted', `${story.publisher} · ${shownTime(story.publishedAt)}`), sourceLink(story.url, '查看原文 ↗'));
+    body.append(article);
+  }
+  dialog(current.title, body, issue.date);
 }
 function render() {
   const current = edition();
@@ -697,6 +877,7 @@ function render() {
   paintFlash();
   renderPetMarket();
   renderArchive();
+  paintDailyEntry();
   $$('[data-period]').forEach((node) => {
     const selected = node.dataset.period === period;
     node.classList.toggle('selected', selected);
@@ -704,16 +885,16 @@ function render() {
   });
   syncNative();
 }
-function setMood(value) {
+function setMood(value, message) {
   if (!moods[value]) return;
   mood = value;
-  $$('.pig-image').forEach((img) => { img.src = `assets/pig/${value}.png?v=original-1`; img.alt = moods[value].alt; });
+  $$('.pig-image').forEach((img) => { img.src = `assets/pig/${value}.png?v=tone-20261128`; img.alt = message ? `肥肥，${message}` : moods[value].alt; });
   $$('[data-mood]').forEach((btn) => btn.classList.toggle('selected', btn.dataset.mood === value));
   if (!$('#pet-widget').classList.contains('has-pending')) {
     const speech = $('#preview-speech');
-    if (speech) speech.textContent = moods[value].speech;
+    if (speech) speech.textContent = message || moods[value].speech;
     const bubble = $('#pet-bubble');
-    if (bubble) bubble.textContent = moods[value].speech;
+    if (bubble) bubble.textContent = message || moods[value].speech;
   }
 }
 function setFloat(on) {
@@ -726,7 +907,20 @@ function view(value) {
   $$('[data-view]').forEach((node) => node.classList.toggle('active', node.dataset.view === value));
   window.scrollTo(0, 0);
   if (value === 'today') refreshLive();
+  if (value === 'reading') window.FEIFEI_CHAT?.activate();
+  if (value === 'learning') window.FEIFEI_LEARN?.activate();
 }
+window.addEventListener('feifei:open-learning', event => {
+  if (native) return;
+  if (isDesktop) desktop(false);
+  view('learning');
+  if (event.detail?.lessonId) window.FEIFEI_LEARN?.openLesson(event.detail.lessonId);
+});
+window.addEventListener('feifei:ask-lesson', event => {
+  if (native || typeof event.detail?.question !== 'string') return;
+  openChat();
+  if (!window.FEIFEI_CHAT?.ask(event.detail.question)) toast('肥肥还在回答上一条消息，请稍后再试。');
+});
 function markSeen() {
   const id = dueId();
   if (!id) return;
@@ -767,7 +961,7 @@ function checkReminder() {
   widget.classList.add('has-pending');
   if (prefs.quiet || prefs.nudged === id) return;
   prefs.nudged = id;
-  try { localStorage.setItem('feifei-preferences', JSON.stringify(prefs)); } catch {}
+  savePreferences();
   period = 'daily';
   render();
   nudge('科技与财经简报已更新');
@@ -834,11 +1028,13 @@ document.addEventListener('click', (e) => {
   const btn = e.target.closest('button');
   if (!btn) return;
   if (btn.id === 'refresh-quotes') refreshLive();
+  if (btn.hasAttribute('data-market-reading')) openChat();
+  if (btn.dataset.chatNews !== undefined) chatAboutFlash(Number(btn.dataset.chatNews));
   if (btn.dataset.mood) setMood(btn.dataset.mood);
   if (btn.dataset.period) { period = btn.dataset.period; render(); }
   if (btn.dataset.view) view(btn.dataset.view);
   if (btn.dataset.pick) selectIndex(btn.dataset.pick);
-  if (btn.dataset.archive) { period = btn.dataset.archive; render(); view('today'); }
+  if (btn.dataset.archive) showArchive(btn.dataset.archive);
   if (btn.dataset.source !== undefined) showFlash(Number(btn.dataset.source));
   if (btn.dataset.quote) showQuote(btn.dataset.quote);
   if (btn.dataset.sector) {
@@ -952,6 +1148,8 @@ pig.addEventListener('pointerup', () => {
   bridge('dragEnd');
 });
 pig.addEventListener('pointercancel', () => { drag = null; bridge('dragEnd'); });
+// Assistive technology may activate a button with click rather than pointer events.
+pig.addEventListener('click', (e) => { if (e.detail === 0 && !drag) toggleCard($('#pet-card').hidden); });
 pig.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCard($('#pet-card').hidden); }
 });
@@ -1053,6 +1251,8 @@ function paintLive() {
     note.textContent = '正在读取最新行情，当前显示已有快照。';
   } else if (liveFailures) {
     note.textContent = '部分行情未能更新，保留上次快照；稍后自动重试，也可点击刷新行情。';
+  } else if (liveCacheHits) {
+    note.textContent = '实时行情暂未连通，显示最近一次有效行情缓存；时间以各指数标注为准。';
   } else if (liveCheckedAt) {
     const checked = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit'
@@ -1064,22 +1264,17 @@ function paintLive() {
   }
 }
 function applyMarketMood() {
-  const rows = QUOTE_NAMES.map((name) => shownIndex(name)).filter(validQuote);
+  const rows = QUOTE_NAMES.map(shownIndex).map(quote => validQuote(quote) ? quote : null);
   const word = $('#temp-word');
   const detail = $('#temp-detail');
-  if (rows.length < 2) {
+  const issue = snapshotIssue(rows);
+  if (issue) {
     if (word) { word.textContent = '—'; word.className = ''; }
-    if (detail) detail.textContent = '';
+    if (detail) detail.textContent = issue;
+    setMood('uncertain', '行情待更新');
     return;
   }
-  const pcts = rows.map((quote) => finite(quote.changePercent));
-  const avg = pcts.reduce((sum, value) => sum + value, 0) / pcts.length;
-  const up = pcts.filter((value) => value > 0.05).length;
-  const down = pcts.filter((value) => value < -0.05).length;
-  let tone = 'uncertain';
-  let label = '平';
-  if (avg >= 0.3 || (up >= 2 && avg > 0)) { tone = 'good'; label = '暖'; }
-  else if (avg <= -0.3 || (down >= 2 && avg < 0)) { tone = 'bad'; label = '冷'; }
+  const {mood: tone, label} = marketMood(rows);
   if (word) { word.textContent = label; word.className = tone; }
   if (detail) {
     detail.textContent = rows.map((quote) => {
@@ -1103,6 +1298,7 @@ function takeSnap(job, text) {
 let liveWait = null;
 let liveLoading = false;
 let liveFailures = 0;
+let liveCacheHits = 0;
 let liveCheckedAt = null;
 let liveRequest = null;
 function finishLive() {
@@ -1125,7 +1321,7 @@ async function pullHttp() {
         cache: 'no-store', signal: controller.signal
       });
       if (!res.ok) return false;
-      return takeSnap(job, await res.text());
+      return takeSnap(job, await res.text()) ? (res.headers.get('x-feifei-cache') === '1' ? 'cache' : 'live') : false;
     } catch {
       return false;
     } finally {
@@ -1133,24 +1329,41 @@ async function pullHttp() {
     }
   }));
   liveFailures = results.filter(ok => !ok).length;
+  liveCacheHits = results.filter(result => result === 'cache').length;
   liveCheckedAt = new Date();
   liveLoading = false;
   finishLive();
 }
 window.onLiveQuotes = (rows) => {
-  const feeds = wantedFeeds();
+  const feeds = wantedFeeds(), results = new Map();
   (Array.isArray(rows) ? rows : []).forEach((row) => {
     const job = feeds.find((item) => item.code === row.code);
-    if (job && typeof row.body === 'string') takeSnap(job, row.body);
+    if (!job || typeof row.body !== 'string') return;
+    const quote = parseSnap(row.body, job.name, job.channel, job.code);
+    if (!quote || !takeSnap(job, row.body)) return;
+    results.set(job.code, row.cached === '1' ? 'cache' : 'live');
+    if (native && !row.local) bridge('saveQuote', {code: job.code, asOf: quote.asOf, body: row.body});
   });
+  liveFailures = feeds.filter(job => !results.has(job.code)).length;
+  liveCacheHits = [...results.values()].filter(result => result === 'cache').length;
+  liveCheckedAt = new Date();
+  liveLoading = false;
   finishLive();
 };
 function refreshLive() {
   if (native) {
     if (liveWait) return;
     liveWait = () => {};
+    liveLoading = true;
+    paintLive();
     bridge('quotes', {codes: wantedFeeds().map((item) => item.code)});
-    setTimeout(() => { if (liveWait) finishLive(); }, 8000);
+    setTimeout(() => {
+      if (liveWait) {
+        liveLoading = false;
+        liveFailures = wantedFeeds().length;
+        finishLive();
+      }
+    }, 14000);
     return;
   }
   if (!liveRequest) liveRequest = pullHttp().finally(() => { liveRequest = null; });
@@ -1185,17 +1398,32 @@ if (petMode) {
   isDesktop = true;
 }
 brief = acceptBrief(window.FEIFEI_BRIEF);
+if (native && location.protocol === 'file:') {
+  savePreferences();
+  const issues = [...(window.FEIFEI_ARCHIVE || []), window.FEIFEI_BRIEF].filter(row => acceptBrief(row)?.editions?.daily?.status === 'published');
+  if (issues.length) bridge('saveIssues', {issues});
+}
 loadSectors();
 applyPrefs();
 render();
 const entryView = new URLSearchParams(location.search).get('view');
-if (['history', 'settings'].includes(entryView)) view(entryView);
+if (['history', 'settings', 'reading', 'learning'].includes(entryView) && !petMode) view(entryView);
+if (entryView === 'history' && !petMode) {
+  const day = new URLSearchParams(location.search).get('date');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(day || '')) showArchive(day);
+}
+if (entryView === 'learning' && !petMode) {
+  const lessonId = new URLSearchParams(location.search).get('lesson');
+  if (lessonId) window.FEIFEI_LEARN?.openLesson(lessonId);
+}
 if (!petMode && new URLSearchParams(location.search).has('desktop')) desktop(true);
 loadFlash();
 applyMarketMood();
 paintLive();
 checkReminder();
 setInterval(checkReminder, 20000);
+refreshDaily();
+setInterval(refreshDaily, 60000);
 scheduleLive();
 
 function selectIndex(name) {

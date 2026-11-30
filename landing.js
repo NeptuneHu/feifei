@@ -9,7 +9,7 @@ function setMood(index) {
   selected = index;
   const mood = moods[index];
   const img = document.querySelector('#hero-pig-image');
-  img.src = `assets/pig/${mood.id}.png`;
+  img.src = `assets/pig/${mood.id}.png?v=tone-20261128`;
   img.alt = `肥肥，${['开心','委屈','思考'][index]}表情`;
   document.querySelector('#hero-speech').textContent = mood.speech;
   document.querySelector('#mood-label').textContent = mood.label;
