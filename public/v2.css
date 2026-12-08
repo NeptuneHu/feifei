@@ -314,6 +314,7 @@ body {background:#f6f1ef}
 .side-home {margin-top:auto;display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:980px;background:#f0c0a0;color:#3a2428;font-size:14px;font-weight:650;text-decoration:none}
 .stage {min-width:0;padding:18px 22px 22px}
 .dash {height:calc(100vh - 40px);display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:14px}
+.dash:has(> .market-close:not([hidden])) {grid-template-rows:auto auto auto minmax(0,1fr)}
 .dash-line {margin:0;font-size:15px;line-height:1.5;color:var(--ink)}
 .dash-top .quote-note {margin:4px 0 0;font-size:13px}
 .dash-actions {display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px;margin-top:12px}
@@ -418,6 +419,21 @@ body {background:#f6f1ef}
 .index-spark svg {width:100%;height:28px;display:block}
 .index-card > .text-button {align-self:flex-start;margin:0 16px 12px;font-size:12px}
 .panel {background:#fff;border-radius:16px;box-shadow:0 8px 24px rgba(90,40,52,.06);min-height:0}
+.market-close {padding:16px 20px}
+.market-close h2 {font-size:1rem;margin:0 0 6px}
+.market-close p {margin:4px 0;line-height:1.6}
+.chat-notes {width:min(620px, calc(100% - 24px));max-height:85vh;overflow:auto;border:1px solid #f2dce0;border-radius:16px;background:#fff;color:var(--ink);padding:16px}
+.chat-page-actions {display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.chat-notes::backdrop {background:rgba(53,28,36,.35)}
+.chat-notes-head {display:flex;justify-content:space-between;align-items:center;gap:12px}
+.chat-notes-head h2 {margin:0;font-size:17px}
+.chat-note {padding:10px 0;border-top:1px solid #f2dce0}
+.chat-note summary {cursor:pointer;font-weight:650}
+.chat-note-answer {white-space:pre-wrap;overflow-wrap:anywhere}
+.chat-note-memo {display:grid;gap:4px;margin-top:10px}
+.chat-note-memo textarea {width:100%;font:inherit;box-sizing:border-box}
+.chat-note-actions {display:flex;flex-wrap:wrap;gap:12px;margin-top:8px}
+#chat-note-status {padding:0 12px}
 .brief-panel {overflow:auto;padding:16px 18px 8px}
 .brief-panel .paper-heading h2 {font-size:20px}
 #stories {display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -444,7 +460,7 @@ body {background:#f6f1ef}
 }
 @media (max-width: 980px) {
   #stories {grid-template-columns:1fr}
-  .dash {height:auto;grid-template-rows:auto}
+  .dash, .dash:has(> .market-close:not([hidden])) {height:auto;grid-template-rows:auto}
   .chart-panel {min-height:320px}
 }
 @media (max-width: 760px) {
@@ -471,3 +487,331 @@ body {background:#f6f1ef}
 .daily-entry {display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 14px;padding:10px 12px;border-radius:12px;border:1px solid #ead7ca;background:#fcf5ee}
 .daily-entry span {display:grid;gap:3px;min-width:0}.daily-entry small {font-size:12px;color:var(--muted)}.daily-entry button:disabled {opacity:.5;cursor:default}.daily-entry button {white-space:nowrap}
 .pet-daily-entry {margin:6px 0 10px;padding:8px 10px;font-size:12px}.digest-category {margin:18px 0 8px}.digest-item {margin:10px 0}.digest-insight {padding:8px 10px;background:#fbf1e7;border-radius:8px}
+
+/* The card's top grip grows upward, without scaling or moving the pig. */
+.pet-card{height:var(--pet-card-height,460px);padding-top:25px}
+.pet-card>.pet-scroll{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain}
+.pet-card #pet-settings:not([hidden]){max-height:36%;overflow-y:auto;flex:0 1 auto}
+.pet-card-resize{position:absolute;top:0;left:0;width:100%;height:22px;display:grid;place-items:center;cursor:ns-resize;touch-action:none;padding:0;border-radius:14px 14px 0 0}
+.pet-card-resize span{width:46px;height:4px;border-radius:4px;background:#b29492;opacity:.75;transition:width .15s,opacity .15s}
+.pet-card-resize:hover span,.pet-card-resize:focus-visible span{width:58px;opacity:1}
+.pet-card-resize:active{cursor:ns-resize}
+.native .pet-card{height:var(--pet-card-height,460px);max-height:none;min-height:0}
+
+.pet-chat-open {
+  padding-right: 12px;
+  padding-bottom: 12px;
+  padding-left: 12px;
+}
+.pet-chat-open > :is(.pet-scroll, #pet-settings-toggle, #pet-settings, #pet-full) {
+  display: none;
+}
+.pet-chat-open .pet-card-top {
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.pet-card-top .pet-chat-action {
+  min-height: 30px;
+  padding: 4px 7px;
+  color: #754556;
+  font-size: 12px;
+}
+#pet-chat-web {
+  margin-left: auto;
+}
+#pet-chat {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 0;
+}
+#pet-chat .reading-view {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  gap: 6px;
+}
+#pet-chat .chat-page-head {
+  padding: 0 3px;
+}
+#pet-chat .chat-page-head p,
+#pet-chat .chat-source-badge,
+#pet-chat .chat-card-top {
+  display: none;
+}
+#pet-chat .chat-page-head h1 {
+  margin: 0;
+  font-size: 17px;
+}
+#pet-chat .chat-new-button {
+  padding: 5px 8px;
+  font-size: 11px;
+}
+#pet-chat .chat-thread,
+#pet-chat .chat-compose-wrap {
+  padding: 7px 9px;
+}
+#pet-chat .chat-welcome {
+  margin: 2px auto;
+  padding: 9px;
+}
+#pet-chat .chat-welcome-pig {
+  width: 54px;
+}
+#pet-chat .chat-welcome h2 {
+  font-size: 15px;
+}
+#pet-chat .chat-welcome p {
+  display: none;
+}
+#pet-chat .chat-bubble {
+  max-width: 96%;
+  padding: 7px 9px;
+  font-size: 12px;
+}
+#pet-chat .chat-suggestions {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  margin-bottom: 5px;
+}
+#pet-chat .chat-suggestions button {
+  flex: none;
+  font-size: 11px;
+}
+#pet-chat .chat-form {
+  padding: 4px 7px;
+}
+#pet-chat #chat-input {
+  height: 36px;
+  min-height: 36px;
+  resize: none;
+}
+#pet-chat .chat-form-footer {
+  margin-top: 3px;
+}
+#pet-chat #chat-send {
+  min-height: 29px;
+  padding: 4px 10px;
+}
+#pet-chat .chat-disclaimer {
+  margin-top: 4px;
+  font-size: 10px;
+}
+
+@media (max-width: 760px) {
+  #website {
+    --mobile-dock-height: calc(58px + env(safe-area-inset-bottom));
+    grid-template-rows: auto minmax(0, 1fr);
+    padding-bottom: var(--mobile-dock-height);
+  }
+  #website .side {
+    position: relative;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
+    padding: calc(8px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+    border-bottom: 1px solid var(--line);
+    background: #fff8f4;
+  }
+  #website .brand {
+    gap: 7px;
+    white-space: nowrap;
+    font-size: 15px;
+  }
+  #website .brand-mark {
+    width: 32px;
+    height: 32px;
+  }
+  #website .brand small,
+  #website .auth-avatar {
+    display: none;
+  }
+  #website .auth-rail {
+    padding: 3px 6px;
+    gap: 5px;
+  }
+  #website .auth-rail-button {
+    min-height: 36px;
+    padding: 4px 6px;
+  }
+  #website .side nav {
+    position: fixed;
+    z-index: 12;
+    inset: auto 0 0;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
+    padding: 5px max(5px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
+    background: #fff9f5;
+    border-top: 1px solid #ebd8cf;
+    box-shadow: 0 -3px 18px #58384512;
+  }
+  #website .side .nav-link {
+    display: grid;
+    place-items: center;
+    align-content: center;
+    width: 100%;
+    min-height: 47px;
+    padding: 2px;
+    gap: 2px;
+    font-size: 12px;
+  }
+  #website .side nav :is(.reading-badge, .learn-nav-coin, .forum-nav-fence) {
+    width: 14px;
+    height: 14px;
+    padding: 1px;
+    font-size: 8px;
+  }
+  #website .side nav :is(.learn-nav-coin, .forum-nav-fence) svg {
+    width: 9px;
+    height: 9px;
+  }
+  #website .stage {
+    min-height: 0;
+    padding: 12px max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left));
+  }
+  #website .dash {
+    gap: 10px;
+  }
+  #website .brief-panel {
+    overflow: visible;
+    padding: 12px;
+  }
+  #website:has(#view-reading:not([hidden])) {
+    height: var(--feifei-visible-height, 100dvh);
+    min-height: 0;
+  }
+  #website #view-reading {
+    height: 100%;
+    min-height: 0;
+    gap: 8px;
+  }
+  #website .chat-page-head p {
+    display: none;
+  }
+  #website .chat-page-head h1 {
+    margin: 0;
+    font-size: 22px;
+  }
+  #website .chat-thread {
+    padding: 12px;
+  }
+  #website .chat-welcome {
+    padding: 12px;
+  }
+  #website .chat-welcome-pig {
+    width: 64px;
+  }
+  #website .chat-compose-wrap {
+    padding: 7px 8px 9px;
+  }
+  #website .chat-suggestions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    margin-bottom: 6px;
+  }
+  #website .chat-suggestions button {
+    flex: none;
+    min-height: 32px;
+  }
+  #website .chat-form {
+    padding: 5px 9px;
+  }
+  #website #chat-input {
+    height: 46px;
+    min-height: 46px;
+    resize: none;
+  }
+  body:not(.native) #chat-input {
+    font-size: 16px;
+  }
+  .mobile-keyboard #website:has(#view-reading:not([hidden])) {
+    --mobile-dock-height: 0px;
+  }
+  .mobile-keyboard #website:has(#view-reading:not([hidden])) nav {
+    visibility: hidden;
+  }
+}
+
+.brief-topic-panel {
+  margin: 12px 0 24px;
+  padding: 16px;
+  border: 1px solid #e9d6d0;
+  border-radius: 14px;
+  background: #fff9f6;
+}
+.brief-topic-head, .brief-topic-report-actions, .brief-topic-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.brief-topic-head {
+  justify-content: space-between;
+}
+.brief-topic-head h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.brief-topic-control, .brief-topic-chip {
+  padding: 6px 10px;
+  min-height: 34px;
+  border: 1px solid #e6cec5;
+  border-radius: 9px;
+  background: #fff;
+  color: #754556;
+  font-size: 13px;
+}
+.brief-topic-chip {
+  border-radius: 999px;
+}
+.brief-topic-chip[aria-pressed="true"] {
+  border-color: #c78379;
+  background: #f7dfd6;
+  color: #672f3e;
+  font-weight: 650;
+}
+.brief-topic-chip:hover, .brief-topic-control:hover {
+  background: #f6e9e3;
+}
+.brief-topic-chips {
+  margin-top: 9px;
+}
+.brief-topic-status, .brief-topic-meta {
+  color: #795a5e;
+  font-size: 12px;
+}
+.brief-topic-status {
+  margin: 10px 0;
+}
+.brief-topic-report {
+  padding: 12px 0;
+  border-top: 1px solid #ead9d4;
+}
+.brief-topic-report h4 {
+  margin: 4px 0 5px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.brief-topic-meta, .brief-topic-excerpt {
+  margin: 0 0 6px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.brief-topic-excerpt {
+  font-size: 13px;
+}
+.brief-topic-report-actions {
+  column-gap: 16px;
+}
+.brief-topic-report-actions a {
+  display: inline-flex;
+  align-items: center;
+}
+@media (max-width: 760px) {
+  .brief-topic-panel {
+    padding: 12px;
+  }
+  .brief-topic-control, .brief-topic-chip, .brief-topic-report-actions .text-button {
+    min-height: 40px;
+  }
+}

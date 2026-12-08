@@ -247,7 +247,8 @@ export default {
       indexFeeds, readQuote: readingQuote, readBrief: async () => {
         const response = await brief();
         return response.ok ? response.json() : null;
-      }, snapshotIssue, shanghaiTime, model: DEEPSEEK_MODEL
+      }, snapshotIssue, shanghaiTime, model: DEEPSEEK_MODEL,
+      readMarketClose: env.FEIFEI_READ_MARKET_CLOSE
     });
     if (url.pathname.startsWith("/api/")) return json({ok:false,message:"接口不存在。"},404);
     if (["/_worker.js","/chat-api.js"].includes(url.pathname) || url.pathname.startsWith("/functions/")) return new Response("Not found",{status:404});

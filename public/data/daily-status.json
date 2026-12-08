@@ -1,8 +1,7 @@
 {
-  "date": "2026-11-29",
+  "date": "2026-12-02",
   "phase": "published",
-  "checkedAt": "2026-11-29T14:34:36+08:00",
-  "attempts": 3,
-  "nextRetryAt": null,
-  "count": 20
+  "checkedAt": "2026-12-02T14:00:41+08:00",
+  "count": 20,
+  "nextRetryAt": null
 }

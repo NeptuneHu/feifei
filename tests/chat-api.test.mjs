@@ -15,13 +15,17 @@ function request(body, {key = testKey, method = 'POST', headers = {}, url = base
 }
 const question = (content, selectedNews) => ({messages: [{role: 'user', content}], ...(selectedNews ? {selectedNews} : {})});
 
-function mockUpstream(t, {clock = current, stale = false, unavailable = false, modelStatus = 200, answer} = {}) {
+function mockUpstream(t, {clock = current, stale = false, unavailable = false, modelStatus = 200, answer, closeRows} = {}) {
   const calls = [];
   const received = [];
   t.mock.timers.enable({apis: ['Date'], now: clock});
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const target = new URL(url);
     calls.push(target.hostname);
+    if (target.hostname === 'api.tushare.pro') {
+      assert.equal(JSON.parse(options.body).params.trade_date, '20261120');
+      return Response.json({code:0,data:{fields:['ts_code','trade_date','close','pre_close','vol'],items:closeRows}});
+    }
     if (target.hostname === 'yunhq.sse.com.cn') {
       if (unavailable) throw new Error('offline');
       const code = target.pathname.split('/').at(-1);
@@ -47,6 +51,28 @@ function mockUpstream(t, {clock = current, stale = false, unavailable = false, m
   });
   return {calls, received};
 }
+
+test('收盘解读复用服务端同日统计，隔离其他交易日行情和客户端数字', async t => {
+  const previous = process.env.TUSHARE_TOKEN;
+  process.env.TUSHARE_TOKEN = 'mock-close';
+  t.after(() => {
+    if (previous === undefined) delete process.env.TUSHARE_TOKEN;
+    else process.env.TUSHARE_TOKEN = previous;
+  });
+  const {calls, received} = mockUpstream(t, {
+    closeRows:[['600001.SH','20261120',12,10,100],['000001.SZ','20261120',8,10,100]],
+    answer:()=>({answer:'上涨一家、下跌一家。',sourceIds:['market-close']})
+  });
+  const chat = {...question('解释收盘家数。'),closeDate:'2026-11-20',breadth:{up:999}};
+  const result = await request(chat);
+  assert.equal(result.status,200);
+  assert.deepEqual(received[0].close,{id:'market-close',date:'2026-11-20',up:1,down:1,flat:0});
+  assert.deepEqual(received[0].quotes,[]);
+  assert.equal((await result.json()).sources[0].provider,'Tushare');
+  assert.equal((await request({...chat,closeDate:'2026-11-19'})).status,409);
+  assert.equal(calls.filter(host=>host==='api.tushare.pro').length,1);
+  assert.equal(calls.filter(host=>host==='api.deepseek.com').length,1);
+});
 
 test('看盘对话读取校验过的三大指数并返回服务端对应出处', async t => {
   const {received} = mockUpstream(t, {answer: () => ({answer: '三大指数当前快照均上涨1%。', sourceIds: ['quote-000001', 'quote-399001', 'quote-399006']})});

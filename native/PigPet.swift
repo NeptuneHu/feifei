@@ -6,7 +6,7 @@ final class PetWindow: NSWindow {
     override var canBecomeKey: Bool { true }
 }
 
-final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, URLSessionTaskDelegate {
     let marginRight: CGFloat = 12
     let marginBottom: CGFloat = 8
     let basePigW: CGFloat = 280
@@ -16,6 +16,7 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     var window: NSWindow!
     var web: WKWebView!
+    private lazy var chatSession = URLSession(configuration: .ephemeral, delegate: self, delegateQueue: nil)
     var status: NSStatusItem!
     var floatItem: NSMenuItem!
     var loginItem: NSMenuItem!
@@ -29,14 +30,22 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     var usingBundleFallback = false
     var database: PetDatabase?
     var loadingArchive = false
+    var pendingAppearance: String?
+    var readyForAppearance = false
     var scale: CGFloat = 1
     var cardOpen = false
-    var cardPixelHeight: CGFloat = 420
+    var cardPixelHeight: CGFloat = 460
+    var cardPreferredHeight: CGFloat = 460
+    var cardResizeMouseY: CGFloat?
+    var cardResizeStartHeight: CGFloat = 460
+    var cardResizing: Bool { cardResizeMouseY != nil }
     var root: URL { Bundle.main.resourceURL!.appendingPathComponent("web") }
     #if FEIFEI_LOCAL_BUILD
     let readingOrigin = "http://127.0.0.1:8765"
+    let appearanceScheme = "feifei-finance-test"
     #else
     let readingOrigin = "https://feifei-finance-web.355343413.workers.dev"
+    let appearanceScheme = "feifei-finance"
     #endif
     var pigW: CGFloat { basePigW * scale }
     var pigH: CGFloat { basePigH * scale }
@@ -63,6 +72,10 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let script = "window.FEIFEI_NATIVE_PREFS = " + json.replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029") + ";"
             config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
+        let savedAppearance = database?.setting("appearance")?["id"] as? String
+            ?? UserDefaults.standard.string(forKey: "selectedPet") ?? "small"
+        let appearance = ["small","round","large"].contains(savedAppearance) ? savedAppearance : "small"
+        config.userContentController.addUserScript(WKUserScript(source: "window.FEIFEI_NATIVE_APPEARANCE = '\(appearance)';", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(self, name: "pet")
         web = WKWebView(frame: .zero, configuration: config)
         web.setValue(false, forKey: "drawsBackground")
@@ -170,18 +183,53 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         if save { saveOrigin() }
     }
 
-    func resize(save: Bool) {
+    // The WebView's collapsed size must never determine the expanded card size.
+    // Limit the requested height to the real display, not the current window.
+    func resize(save: Bool, preserveCardAnchor: Bool = false) {
         var frame = window.frame
-        let size = windowSize()
         let anchor = NSPoint(x: frame.maxX, y: frame.minY)
+        let screen = screenFor(pigRect()) ?? window.screen ?? NSScreen.main
+        if cardOpen, let screen {
+            let visible = screen.visibleFrame
+            let base = marginBottom + pigH + cardGap + 10
+            let available = max(1, (preserveCardAnchor ? visible.maxY - anchor.y : visible.height) - base - 4)
+            cardPixelHeight = min(available, max(220, cardPreferredHeight))
+        }
+        let size = windowSize()
         frame.size = size
         frame.origin = NSPoint(x: anchor.x - size.width, y: anchor.y)
-        if let screen = screenFor(frame) {
-            frame.origin = clampOrigin(frame.origin, size: frame.size, screen: screen)
+        if let screen {
+            frame.origin = clampOrigin(frame.origin, size: size, screen: screen)
         }
         window.setFrame(frame, display: true)
-        web.frame = window.contentView?.bounds ?? web.frame
+        if cardOpen { publishCardHeight() }
         if save { saveOrigin() }
+    }
+
+    func publishCardHeight(save: Bool = false) {
+        web.evaluateJavaScript("window.onNativeCardHeight && onNativeCardHeight(\(Double(cardPixelHeight)), \(save))", completionHandler: nil)
+    }
+
+    func beginCardResize() {
+        guard cardOpen, !dragging, !cardResizing else { return }
+        cardResizeStartHeight = cardPixelHeight
+        cardResizeMouseY = NSEvent.mouseLocation.y
+        window.ignoresMouseEvents = false
+    }
+
+    func moveCardResize() {
+        guard let startY = cardResizeMouseY else { return }
+        let desired = min(1200, max(220, cardResizeStartHeight + NSEvent.mouseLocation.y - startY))
+        guard abs(desired - cardPreferredHeight) >= 0.5 else { return }
+        cardPreferredHeight = desired
+        resize(save: false, preserveCardAnchor: true)
+    }
+
+    func finishCardResize() {
+        guard cardResizing else { return }
+        cardResizeMouseY = nil
+        cardPreferredHeight = min(1200, max(220, cardPixelHeight))
+        publishCardHeight(save: true)
     }
 
     func saveOrigin() {
@@ -227,6 +275,14 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
 
     func updatePassthrough() {
         guard window != nil else { return }
+        if cardResizing {
+            window.ignoresMouseEvents = false
+            // Continue from real screen coordinates even if the moving WebView
+            // momentarily loses pointer capture as its top edge changes.
+            if NSEvent.pressedMouseButtons & 1 == 0 { finishCardResize() }
+            else { moveCardResize() }
+            return
+        }
         if dragging {
             window.ignoresMouseEvents = false
             return
@@ -273,10 +329,13 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     func applyMetrics(size: CGFloat, open: Bool, floatOn: Bool, cardHeight: CGFloat) {
+        setFloat(floatOn)
+        if cardResizing { return }
         scale = min(1.25, max(0.75, size / 100))
         cardOpen = open
-        if open && cardHeight > 80 { cardPixelHeight = cardHeight }
-        setFloat(floatOn)
+        if cardHeight.isFinite && cardHeight > 0 {
+            cardPreferredHeight = min(1200, max(220, cardHeight))
+        }
         if dragging {
             metricsDirty = true
             return
@@ -286,7 +345,7 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     }
 
     @objc func openWeb() { openBrief(period: nil) }
-    func openBrief(period: String?, view: String? = nil, date: String? = nil) {
+    func openBrief(period: String?, view: String? = nil, date: String? = nil, lesson: String? = nil) {
         var parts = URLComponents(string: readingOrigin + "/app")!
         var query: [URLQueryItem] = []
         if let period, period == "daily" { query.append(URLQueryItem(name: "period", value: period)) }
@@ -295,6 +354,9 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         }
         if view == "history", let date, date.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil {
             query.append(URLQueryItem(name: "date", value: date))
+        }
+        if view == "learning", let lesson, lesson.range(of: #"^[a-z0-9-]{1,48}$"#, options: .regularExpression) != nil {
+            query.append(URLQueryItem(name: "lesson", value: lesson))
         }
         if !query.isEmpty { parts.queryItems = query }
         if let url = parts.url { NSWorkspace.shared.open(url) }
@@ -305,17 +367,16 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         _ = database?.removeSetting("position")
         scale = 1
         cardOpen = false
+        cardPreferredHeight = 460
+        cardPixelHeight = 460
         placeDefault(save: false)
+        publishCardHeight(save: true)
     }
     @objc func toggleFloat() { web.evaluateJavaScript("setFloat(\(window.level != .floating))", completionHandler: nil) }
     @objc func toggleLogin() { setLogin(loginItem.state != .on) }
     @objc func quitApp() { NSApp.terminate(nil) }
     @objc func screensChanged() {
-        guard let screen = screenFor(window.frame) else { return }
-        var frame = window.frame
-        frame.origin = clampOrigin(frame.origin, size: frame.size, screen: screen)
-        window.setFrame(frame, display: true)
-        saveOrigin()
+        resize(save: true)
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -341,10 +402,16 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             dragMouse = nil
             dragOrigin = nil
             saveOrigin()
-            if metricsDirty {
+            if metricsDirty || cardOpen {
                 metricsDirty = false
                 resize(save: true)
             }
+        case "cardResizeStart":
+            beginCardResize()
+        case "cardResizeMove":
+            moveCardResize()
+        case "cardResizeEnd":
+            if NSEvent.pressedMouseButtons & 1 == 0 { finishCardResize() }
         case "metrics":
             let size = (body["size"] as? NSNumber).map { CGFloat(truncating: $0) } ?? 100
             let height = (body["cardHeight"] as? NSNumber).map { CGFloat(truncating: $0) } ?? 0
@@ -354,10 +421,13 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         case "login":
             setLogin(flag(body["on"], false))
         case "card":
-            cardOpen = flag(body["open"], false)
+            let open = flag(body["open"], false)
+            if !open { finishCardResize() }
+            cardOpen = open
             if !dragging { resize(save: false) }
         case "web":
-            openBrief(period: body["period"] as? String, view: body["view"] as? String, date: body["date"] as? String)
+            openBrief(period: body["period"] as? String, view: body["view"] as? String,
+                      date: body["date"] as? String, lesson: body["lesson"] as? String)
         case "reset":
             resetPet()
         case "savePreferences":
@@ -380,12 +450,72 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         case "quotes":
             let codes = body["codes"] as? [String] ?? []
             fetchQuotes(codes)
+        case "chatFocus":
+            guard cardOpen, window.isVisible else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            web.evaluateJavaScript("document.getElementById('chat-input')?.focus({preventScroll: true})", completionHandler: nil)
+        case "chat":
+            guard let id = body["id"] as? Int, id > 0 else { return }
+            sendChat(id: id, payload: body["payload"] as? [String: Any])
+        case "notes":
+            guard url.isFileURL, let id = body["id"] as? Int, id > 0 else { return }
+            let notes = database?.learningNotes(body["payload"] as? [String: Any] ?? [:])
+            deliverChat(id: id, status: notes == nil ? 400 : 200, payload: [
+                "ok": notes != nil, "notes": notes ?? []
+            ])
         case "marketReading":
             guard let id = body["id"] as? Int else { return }
             fetchMarketReading(id: id, sample: body["sample"] as? String)
         default:
             break
         }
+    }
+
+    private func deliverChat(id: Int, status: Int, payload: [String: Any]) {
+        DispatchQueue.main.async { [weak self] in
+            self?.web.callAsyncJavaScript(
+                "window.onNativeChat?.(requestId, status, payload)",
+                arguments: ["requestId": id, "status": status, "payload": payload],
+                in: nil, in: .page, completionHandler: nil
+            )
+        }
+    }
+
+    private func sendChat(id: Int, payload: [String: Any]?) {
+        guard let payload, let body = try? JSONSerialization.data(withJSONObject: payload),
+              body.count <= 24_000, let url = URL(string: readingOrigin + "/api/chat") else {
+            deliverChat(id: id, status: 400, payload: ["ok": false, "message": "对话格式不正确或内容过长。"])
+            return
+        }
+        var request = URLRequest(url: url, timeoutInterval: 38)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        chatSession.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            if let http = response as? HTTPURLResponse, let data, data.count <= 96_000,
+               let result = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                self.deliverChat(id: id, status: http.statusCode, payload: result)
+                return
+            }
+            let message: String
+            if (error as? URLError)?.code == .timedOut {
+                message = "肥肥回答超时，请稍后重试。"
+            } else {
+                #if FEIFEI_LOCAL_BUILD
+                message = "无法连接肥肥的 AI 服务，请确认本地预览服务已启动。"
+                #else
+                message = "肥肥的 AI 服务暂时无法连接，请稍后重试。"
+                #endif
+            }
+            self.deliverChat(id: id, status: 503, payload: ["ok": false, "message": message])
+        }.resume()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 
     func fetchMarketReading(id: Int, sample: String?) {
@@ -471,14 +601,21 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                 }
             }.resume()
         }
-        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 12)) { [weak self] data, response, _ in
+        URLSession.shared.dataTask(with: URLRequest(url: url, timeoutInterval: 20)) { [weak self] data, response, _ in
+            let http = response as? HTTPURLResponse
+            let synced = http?.value(forHTTPHeaderField: "x-feifei-brief-sync") != "unavailable"
+            let payload: Any
+            if http?.statusCode == 200, let data, data.count < 5_000_000,
+               let issues = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                payload = issues
+            } else {
+                payload = NSNull()
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.loadingArchive = false
-                guard let data, data.count < 5_000_000, (response as? HTTPURLResponse)?.statusCode == 200,
-                      let issues = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
-                // Validate in the bundled UI before persisting; no raw unverified HTML is rendered.
-                self.web.callAsyncJavaScript("window.onNativeArchive(payload)", arguments: ["payload": issues], in: nil, in: .page, completionHandler: nil)
+                // Validate issue contents in the bundled UI before persisting.
+                self.web.callAsyncJavaScript("window.onNativeArchive(payload, synced)", arguments: ["payload": payload, "synced": synced], in: nil, in: .page, completionHandler: nil)
             }
         }.resume()
     }
@@ -513,8 +650,46 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         web.loadFileURL(URL(string: page.absoluteString + "?pet=1")!, allowingReadAccessTo: root)
     }
 
+    // A webpage cannot silently change a native cosmetic; require an explicit local confirmation.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  parts.scheme == appearanceScheme, parts.host == "wardrobe", parts.path == "/select",
+                  parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+                  let items = parts.queryItems, items.count == 1, items[0].name == "pig",
+                  let id = items[0].value, ["small","round","large"].contains(id) else { continue }
+            pendingAppearance = id
+        }
+        applyPendingAppearance()
+    }
+
+    func applyPendingAppearance() {
+        guard readyForAppearance, let id = pendingAppearance else { return }
+        pendingAppearance = nil
+        let names = ["small":"小小猪", "round":"圆滚滚猪", "large":"大肥猪"]
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "更换桌宠为\(names[id] ?? "小小猪")？"
+        alert.informativeText = "确认将网页里选择的小猪同步到这台 Mac。"
+        alert.addButton(withTitle: "确认换装")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if database?.saveSetting("appearance", value: ["id": id]) != true {
+            UserDefaults.standard.set(id, forKey: "selectedPet")
+        }
+        // Update script for a future WKWebView reload as well as the live image.
+        web.callAsyncJavaScript("window.FEIFEI_NATIVE_APPEARANCE = id; window.onNativeAppearance(id)", arguments: ["id":id], in:nil, in:.page, completionHandler:nil)
+        window.orderFrontRegardless()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         publishLoginStatus()
+        readyForAppearance = true
+        if let id = database?.setting("appearance")?["id"] as? String ?? UserDefaults.standard.string(forKey: "selectedPet"),
+           ["small","round","large"].contains(id) {
+            web.callAsyncJavaScript("window.onNativeAppearance(id)", arguments: ["id":id], in:nil, in:.page, completionHandler:nil)
+        }
+        applyPendingAppearance()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

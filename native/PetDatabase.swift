@@ -32,6 +32,12 @@ final class PetDatabase {
           payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),
           updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS learning_notes (
+          id TEXT PRIMARY KEY,
+          content_json TEXT NOT NULL CHECK(json_valid(content_json)),
+          memo TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL DEFAULT(CAST(strftime('%s','now') AS INTEGER))
+        );
         """
         guard sqlite3_exec(db, schema, nil, nil, nil) == SQLITE_OK else {
             sqlite3_close(db); db = nil; throw Failure.schema
@@ -115,5 +121,37 @@ final class PetDatabase {
 
     func issues() -> [[String: Any]] {
         read("SELECT payload_json FROM daily_issues ORDER BY issue_date DESC").compactMap { $0.first.flatMap(decode) }
+    }
+
+    func learningNotes(_ payload: [String: Any]) -> [[String: Any]]? {
+        let action = payload["action"] as? String
+        if action != "list" {
+            guard let id = payload["id"] as? String, UUID(uuidString: id) != nil else { return nil }
+            switch action {
+            case "save":
+                guard let content = payload["content"] as? [String: Any],
+                      let question = content["question"] as? String, (1...600).contains(question.utf16.count),
+                      let answer = content["answer"] as? String, (1...2200).contains(answer.utf16.count),
+                      let json = encode(content), json.utf8.count <= 24_000,
+                      write("""
+                          INSERT INTO learning_notes(id,content_json) SELECT ?,?
+                          WHERE (SELECT COUNT(*) FROM learning_notes)<100
+                          ON CONFLICT(id) DO NOTHING
+                          """, [id, json]),
+                      !read("SELECT id FROM learning_notes WHERE id=?", [id]).isEmpty else { return nil }
+            case "edit":
+                guard let memo = payload["memo"] as? String, memo.utf16.count <= 500,
+                      write("UPDATE learning_notes SET memo=? WHERE id=?", [memo, id]) else { return nil }
+            case "delete":
+                guard write("DELETE FROM learning_notes WHERE id=?", [id]) else { return nil }
+            default: return nil
+            }
+        }
+        return read("""
+            SELECT id,content_json,memo,created_at FROM learning_notes ORDER BY created_at DESC,rowid DESC
+            """, columns: 4).compactMap { row in
+            guard let content = decode(row[1]) else { return nil }
+            return ["id": row[0], "content": content, "memo": row[2], "createdAt": (Double(row[3]) ?? 0) * 1000]
+        }
     }
 }

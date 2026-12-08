@@ -17,14 +17,71 @@ async function writeJSON(path, value) {
   await writeFile(temp, JSON.stringify(value, null, 2) + '\n', {mode: 0o600});
   await rename(temp, path);
 }
-async function publishIssue(issue, root) {
+async function publishIssue(issue, root, args = []) {
   await new Promise((yes, no) => {
-    const child = spawn('python3', [join(root, 'scripts/publish-auto-brief.py')], {cwd: root, stdio: ['pipe', 'ignore', 'ignore']});
+    const child = spawn('python3', [join(root, 'scripts/publish-auto-brief.py'), ...args], {cwd: root, stdio: ['pipe', 'ignore', 'ignore']});
     child.once('error', no);
     child.once('close', code => code === 0 ? yes() : no(new Error('publish_failed')));
     child.stdin.on('error', no);
     child.stdin.end(JSON.stringify(issue));
   });
+}
+
+// Mirror public issues for a deployed project's loopback preview.
+export async function publishedBriefOrigin(root = ROOT) {
+  for (const file of ['web-url.txt', 'public-url.txt']) {
+    try {
+      const source = (await readFile(join(root, 'deploy', file), 'utf8')).trim();
+      if (/^https:\/\/feifei-finance(?:-web)?\.[a-z0-9-]+\.workers\.dev$/.test(source)) return source;
+    } catch {}
+  }
+  return null;
+}
+
+export function createPublishedBriefSync(origin, {root = ROOT, fetcher = fetch, now = Date.now, publish = publishIssue} = {}) {
+  let pending, lastResult = 'unavailable', nextSync = 0;
+  return function syncPublishedBriefs() {
+    if (pending) return pending;
+    if (now() < nextSync) return Promise.resolve(lastResult);
+    pending = (async () => {
+      try {
+        const response = await fetcher(new URL('/data/archive.json', origin), {
+          signal: AbortSignal.timeout(15_000), redirect: 'error'
+        });
+        if (!response.ok) throw new Error('archive_unavailable');
+        const rows = await response.json();
+        if (!Array.isArray(rows)) throw new Error('archive_invalid');
+        const today = shanghai(now()).slice(0, 10);
+        const supported = rows.filter(row => /^\d{4}-\d{2}-\d{2}$/.test(row?.date) && row.date <= today &&
+          row.status === 'published' && row.editions?.daily?.status === 'published' &&
+          Number.isFinite(Date.parse(row.generatedAt)));
+        const publicData = join(root, 'public/data');
+        const local = await readJSON(join(publicData, 'archive.json'), []);
+        const existing = Array.isArray(local) ? local : [];
+        const dates = new Set(existing.map(row => row?.date));
+        const missing = supported.filter(row => !dates.has(row.date));
+        if (missing.length) await publish(missing, root, ['--sync-published']);
+        const windowDate = dailyWindow(now()).date;
+        const issue = [...existing, ...missing].find(row => row?.date === windowDate &&
+          row.status === 'published' && row.editions?.daily?.status === 'published');
+        if (issue) {
+          const statusFile = join(publicData, 'daily-status.json');
+          const status = await readJSON(statusFile, {});
+          const edition = issue.editions.daily;
+          const count = edition.itemCount ?? edition.digest?.length ?? edition.stories?.length ?? 0;
+          if (status?.date !== windowDate || status.phase !== 'published' || status.count !== count) {
+            await writeJSON(statusFile, {date: windowDate, phase: 'published', checkedAt: issue.generatedAt, count, nextRetryAt: null});
+          }
+        }
+        lastResult = 'synced';
+      } catch {
+        lastResult = 'unavailable';
+      }
+      nextSync = now() + (lastResult === 'synced' ? 60_000 : 20_000);
+      return lastResult;
+    })().finally(() => { pending = null; });
+    return pending;
+  };
 }
 
 // All collection/model calls are server-only. One successful issue per date, no request-driven AI charges.

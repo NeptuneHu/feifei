@@ -9,6 +9,11 @@
     {min: 5, name: '圆滚滚猪', caption: '吃到知识，已经圆了一点', scale: 1.03, round: 1.07},
     {min: 10, name: '大肥猪', caption: '越来越懂财经的大肥猪', scale: 1.16, round: 1.14}
   ];
+  const petStyles = stages.map((stage, index) => ({id: ['small','round','large'][index], name: stage.name, min: stage.min}));
+  function canChoosePet(state, id) {
+    const pet = petStyles.find(item => item.id === id);
+    return !!pet && normalizeState(state).completed.length >= pet.min;
+  }
   function normalizeState(value) {
     const completed = Array.isArray(value?.completed) ? [...new Set(value.completed.filter(id => byId.has(id)))] : [];
     return {version: 1, completed, lastLesson: byId.has(value?.lastLesson) ? value.lastLesson : null};
@@ -31,11 +36,12 @@
       progress, scale: stage.scale + (nextScale - stage.scale) * progress, round: stage.round + (nextRound - stage.round) * progress,
       graduated: coins === total};
   }
-  function answer(state, lessonId, choice) {
+  function answer(state, lessonId, choices) {
     const current = normalizeState(state);
     const lesson = byId.get(lessonId);
-    if (!lesson || !Number.isInteger(choice) || choice < 0 || choice >= lesson.quiz.options.length) return {state: current, status: 'invalid', awarded: false};
-    if (choice !== lesson.quiz.correct) return {state: current, status: 'incorrect', awarded: false};
+    if (!lesson || !Array.isArray(choices) || choices.length !== lesson.questions.length ||
+        choices.some((choice,i)=>!Number.isInteger(choice)||choice<0||choice>=lesson.questions[i].options.length)) return {state: current, status: 'invalid', awarded: false};
+    if (choices.some((choice,i)=>choice!==lesson.questions[i].correct)) return {state: current, status: 'incorrect', awarded: false};
     if (current.completed.includes(lessonId)) return {state: {...current, lastLesson: lessonId}, status: 'review', awarded: false};
     return {state: {...current, completed: [...current.completed, lessonId], lastLesson: lessonId}, status: 'correct', awarded: true};
   }
@@ -50,5 +56,5 @@
     const ranked = lessons.map(lesson => ({lesson, score: lesson.keywords.reduce((score, keyword) => normalized.includes(keyword.toLowerCase()) ? score + Math.min(8, keyword.length) : score, 0)}));
     return ranked.filter(row => row.score > 0).sort((a,b) => b.score - a.score).slice(0,max).map(row => row.lesson);
   }
-  globalThis.FEIFEI_LEARNING_CORE = {STORAGE_KEY, total, stages, byId, normalizeState, mergeStates, growth, answer, nextLesson, related};
+  globalThis.FEIFEI_LEARNING_CORE = {STORAGE_KEY, total, stages, petStyles, canChoosePet, byId, normalizeState, mergeStates, growth, answer, nextLesson, related};
 })();

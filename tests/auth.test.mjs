@@ -58,3 +58,18 @@ test('本地账户接口拒绝跨站、非法参数和无效方法；网页不�
   ]);
   assert.deepEqual(responses.map(r=>r.status),[400,403,405,404,404]);
 });
+
+test('本地衣柜账号权限、解锁校验和重新读取账户持久化',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'feifei-wardrobe-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const path=join(dir,'accounts.json'),handler=createAuthHandler({storePath:path});
+  const registration=await request(handler,'register',{username:'本地衣柜',password:'test-only-wardrobe'});
+  assert.equal(registration.status,201);
+  const {user,appearance}=await registration.json(),cookie=cookieOf(registration);
+  assert.equal(appearance,'small');
+  assert.equal((await request(handler,'appearance',{accountId:user.id,pet:'round'},cookie)).status,403);
+  assert.equal((await request(handler,'progress',{accountId:user.id,progress:{completed:['stock','index','etf','change','volume'] }},cookie)).status,200);
+  assert.equal((await request(handler,'appearance',{accountId:user.id,pet:'round'},cookie)).status,200);
+  const fresh=createAuthHandler({storePath:path});
+  assert.equal((await(await request(fresh,'session',{},cookie)).json()).appearance,'round');
+  assert.equal((await request(fresh,'appearance',{accountId:'another',pet:'large'},cookie)).status,409);
+});

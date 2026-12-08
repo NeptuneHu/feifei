@@ -1,7 +1,10 @@
 // Production Worker: database-backed auth, guarded AI, durable daily issues, and static UI.
 import original from '../public/_worker.js';
 import {handleCloudAuth,reserveAI,json,sameOrigin} from './cloud-auth.mjs';
+import {handleForum} from './forum.mjs';
 import {archiveResponse,dailyStatusResponse,runCloudDaily} from './cloud-daily.mjs';
+import {createMarketClose} from './market-close.mjs';
+const marketClose = createMarketClose();
 const {indexFeeds,parseSnapshot,shanghaiTime}=globalThis.FEIFEI_MARKET;
 const q=(db,sql,...args)=>db.prepare(sql).bind(...args);
 async function market(request,env){
@@ -38,6 +41,8 @@ export default {
   async fetch(request,env,ctx){
     const url=new URL(request.url),path=url.pathname;
     if(path.startsWith('/api/auth/'))return handleCloudAuth(request,env);
+    if(path.startsWith('/api/forum/'))return handleForum(request,env);
+    if(path==='/api/market-close')return marketClose(request,env.TUSHARE_TOKEN,env.FEIFEI_DB);
     if(path==='/data/archive.json'||path==='/data/daily-status.json'){
       if(request.method!=='GET')return new Response(null,{status:405,headers:{allow:'GET'}});
       return path.endsWith('archive.json')?archiveResponse(env):dailyStatusResponse(env);
@@ -46,7 +51,8 @@ export default {
       if(request.method!=='POST')return new Response(null,{status:405,headers:{allow:'POST'}});
       if(!sameOrigin(request))return json({ok:false,message:'请求来源不正确。'},403);
       const blocked=await reserveAI(request,env);if(blocked)return blocked;
-      return original.fetch(request,{...env,FEIFEI_LOCAL_PREVIEW:true});
+      return original.fetch(request,{...env,FEIFEI_LOCAL_PREVIEW:true,
+        FEIFEI_READ_MARKET_CLOSE:async () => (await marketClose(new Request(request.url),env.TUSHARE_TOKEN,env.FEIFEI_DB)).json()});
     }
     if(path==='/api/market-explain'&&!url.searchParams.has('sample')){
       // Legacy live route unused by the new app; keep it closed to avoid duplicate billing.

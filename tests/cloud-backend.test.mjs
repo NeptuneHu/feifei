@@ -8,7 +8,7 @@ import worker from '../backend/worker.mjs';
 
 function dbFixture(){
   const conn=new DatabaseSync(':memory:');
-  for(const name of ['0001_initial.sql','0002_request_limits.sql'])conn.exec(readFileSync(new URL('../backend/migrations/'+name,import.meta.url),'utf8'));
+  for(const name of ['0001_initial.sql','0002_request_limits.sql','0003_wardrobe.sql','0004_forum.sql','0005_brief_discussions.sql','0006_forum_moderation.sql'])conn.exec(readFileSync(new URL('../backend/migrations/'+name,import.meta.url),'utf8'));
   const db={
     prepare(sql){return {bind(...args){return {
       async first(){return conn.prepare(sql).get(...args)||null;},
@@ -68,4 +68,48 @@ test('云端入口回落静态网页并拒绝未配置的API',async()=>{
   assert.equal((await worker.fetch(req('/api/auth/session'),{ASSETS:assets})).status,503);
   assert.equal((await worker.fetch(req('/api/chat',{}),{ASSETS:assets})).status,503);
   assert.equal((await worker.fetch(req('/data/archive.json'),{ASSETS:assets})).status,503);
+});
+
+test('云端衣柜仅接受已解锁形象，账号隔离且跨会话保存',async t=>{
+  const {db,conn}=dbFixture();t.after(()=>conn.close());const env=envFor(db);
+  const call=(action,body,cookie)=>handleCloudAuth(req('/api/auth/'+action,body,cookie),env,clock);
+  const password='classroom-wardrobe-test';
+  const r=await call('register',{username:'衣柜测试',password});
+  const a=await r.json(),c=cookieOf(r);
+  assert.equal(a.appearance,'small');
+  assert.equal((await call('appearance',{accountId:a.user.id,pet:'round'},c)).status,403);
+  const lessons=globalThis.FEIFEI_LEARNING_DATA.lessons.slice(0,5).map(x=>x.id);
+  assert.equal((await call('progress',{accountId:a.user.id,progress:{completed:lessons}},c)).status,200);
+  assert.equal((await call('appearance',{accountId:'other',pet:'round'},c)).status,409);
+  assert.equal((await call('appearance',{accountId:a.user.id,pet:'large'},c)).status,403);
+  assert.equal((await call('appearance',{accountId:a.user.id,pet:'round'},c)).status,200);
+  assert.equal((await(await call('session',null,c)).json()).appearance,'round');
+  assert.equal((await(await call('login',{username:'衣柜测试',password})).json()).appearance,'round');
+  await call('logout',{},c);
+  assert.equal((await call('appearance',{accountId:a.user.id,pet:'small'},c)).status,401);
+});
+
+test('云端 Worker 路由论坛，真实账号发帖及公开浏览',async t=>{
+  const {db,conn}=dbFixture();t.after(()=>conn.close());const env=envFor(db);
+  const registration=await handleCloudAuth(req('/api/auth/register',{username:'云端猪圈',password:'class-test-forum'}),env);
+  const a=await registration.json(),cookie=cookieOf(registration);
+  const call=(action,body,c='')=>worker.fetch(req('/api/forum/'+action,body,c),env);
+  const response=await call('create',{accountId:a.user.id,title:'云端财经问题',category:'question',body:'请问指数与单只股票价格有什么不同？'},cookie);
+  assert.equal(response.status,201);
+  const id=(await response.json()).id;
+  const feed=await(await call('feed',{})).json();assert.equal(feed.posts[0].id,id);assert.equal(feed.posts[0].author.username,'云端猪圈');
+  assert.equal((await call('edit',{postId:id,accountId:'unknown',title:'无权编辑帖子',body:'未经授权的内容，不应该被写入。',category:'market'},cookie)).status,409);
+  assert.equal((await call('comment',{postId:id,body:'未登录评论测试'})).status,401);
+});
+
+test('云端简报讨论引用已发布期次，禁止未发布日期',async t=>{
+  const {db,conn}=dbFixture();t.after(()=>conn.close());const env=envFor(db);
+  const date='2026-11-29';
+  conn.prepare('INSERT INTO daily_issues(issue_date,source_kind,generated_at,payload_json) VALUES(?,?,?,?)').run(date,'test',clock,JSON.stringify({date,status:'published',editions:{daily:{status:'published'}}}));
+  const registration=await handleCloudAuth(req('/api/auth/register',{username:'简报云端测试',password:'test-brief-discussion'}),env);
+  const a=await registration.json(),cookie=cookieOf(registration);
+  const payload={accountId:a.user.id,title:'本期简报观点',body:'希望了解本期简报涉及的财经知识。',category:'market',briefDate:date};
+  const res=await worker.fetch(req('/api/forum/create',payload,cookie),env);assert.equal(res.status,201);
+  assert.equal((await worker.fetch(req('/api/forum/create',{...payload,briefDate:'2099-01-01'},cookie),env)).status,404);
+  const feed=await(await worker.fetch(req('/api/forum/feed',{briefDate:date}),env)).json();assert.equal(feed.posts.length,1);assert.equal(feed.posts[0].briefDate,date);
 });

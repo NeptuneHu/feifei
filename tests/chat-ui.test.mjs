@@ -13,12 +13,15 @@ class Element {
   addEventListener(name, fn) { (this.events[name] ||= []).push(fn); }
   fire(name, event = {}) { for (const fn of this.events[name] || []) fn({target: this, preventDefault() {}, ...event}); }
   focus() {}
+  showModal() { this.open = true; }
+  close() { this.open = false; }
   get text() { return this.textContent + this.children.map(child => child.text || '').join(''); }
 }
 
 const source = await readFile(new URL('../chat.js', import.meta.url), 'utf8');
-async function mount(responses, learning = null) {
-  const ids = ['chat-thread', 'chat-messages', 'chat-welcome', 'chat-selection', 'chat-selection-title', 'chat-selection-time', 'chat-send', 'chat-input', 'chat-new', 'chat-clear-selection', 'chat-status', 'chat-form', 'chat-length'];
+async function mount(responses, learning = null, native = false) {
+  const ids = ['chat-thread', 'chat-messages', 'chat-welcome', 'chat-selection', 'chat-selection-title', 'chat-selection-time', 'chat-send', 'chat-input', 'chat-new', 'chat-clear-selection', 'chat-status', 'chat-form', 'chat-length',
+    'chat-notes-open','chat-note-status','chat-notes','chat-notes-status','chat-notes-list'];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
   const prompt = new Element('button'); prompt.dataset.chatPrompt = '什么是指数？';
   const requests = [];
@@ -26,10 +29,17 @@ async function mount(responses, learning = null) {
   const events = [];
   const winEvents = {};
   const window = {FEIFEI_LEARN: learning, dispatchEvent: event => events.push(event),addEventListener:(type,fn)=>(winEvents[type]||=[]).push(fn)};
+  if (native) {
+    window.webkit = {messageHandlers: {pet: {postMessage(message) {
+      requests.push(message);
+      const response = responses.shift();
+      queueMicrotask(() => window.onNativeChat(message.id, response.status || 200, response.body));
+    }}}};
+  }
   const context = {
     window, document: {getElementById: id => elements[id], createElement: tag => new Element(tag), createDocumentFragment: () => new Element('#fragment'), querySelectorAll: selector => selector === '[data-chat-prompt]' ? [prompt] : []},
     sessionStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)},
-    requestAnimationFrame: fn => fn(), location: {protocol: 'http:'}, URL, TextEncoder, AbortSignal,
+    requestAnimationFrame: fn => fn(), location: {protocol: native ? 'file:' : 'http:'}, URL, TextEncoder, AbortSignal, setTimeout, clearTimeout, crypto,
     CustomEvent: class {constructor(type,{detail} = {}) {this.type=type;this.detail=detail;}},
     fetch: async (url, options) => { requests.push({url, payload: JSON.parse(options.body)}); const response = responses.shift(); return Response.json(response.body, {status: response.status || 200}); }
   };
@@ -107,4 +117,44 @@ test('选择新闻会自动发送解读请求，失败可重试而不重复增�
   assert.match(ui.elements['chat-messages'].text, /按摘录解释政策/);
   ui.elements['chat-clear-selection'].fire('click');
   assert.equal(ui.elements['chat-selection'].hidden, true);
+});
+
+
+test('打包桌宠从 file 页面发起对话，HTML 内渲染回复并携带追问上下文', async () => {
+  const ui = await mount([
+    {body:{ok:true,answer:'指数反映一组证券的整体走势。'}},
+    {body:{ok:true,answer:'例如，指数可以按不同规则选择样本。'}}
+  ], null, true);
+  assert.equal(ui.chat.ask('什么是指数？'), true);
+  await ui.settle();
+  assert.equal(ui.requests[0].type, 'chat');
+  assert.match(ui.elements['chat-messages'].text, /整体走势/);
+  ui.elements['chat-input'].value = '可以举例吗？';
+  ui.elements['chat-form'].fire('submit');
+  await ui.settle();
+  assert.deepEqual(Array.from(ui.requests[1].payload.messages, m => m.role), ['user', 'assistant', 'user']);
+  assert.match(ui.elements['chat-messages'].text, /选择样本/);
+});
+
+test('桌宠回答推荐课并通过本机桥接保存、读取学习笔记', async () => {
+  const sources = [{title:'新闻原文',url:'https://finance.eastmoney.com/a/1234.html'}];
+  const notes = [{id:'saved',content:{question:'什么是利率？',answer:'利率体现资金的价格。',sources},memo:'课后复习',createdAt:0}];
+  const learning = {findRelated: () => [{id:'interest',title:'利率是什么意思？'}],getState:()=>({completed:[]})};
+  const ui = await mount([{body:{ok:true,answer:'利率体现资金的价格。',sources}},
+    {body:{ok:true,notes}}, {body:{ok:true,notes}}],learning,true);
+  ui.chat.ask('什么是利率？');
+  await ui.settle();
+  const bubble = ui.elements['chat-messages'].children[1].children[1];
+  bubble.children.find(child=>child.className==='chat-related').children[1].onclick();
+  assert.equal(ui.events[0].detail.lessonId,'interest');
+  const save = bubble.children.find(child=>child.textContent==='保存为笔记');
+  save.fire('click',{currentTarget:save});
+  await ui.settle();
+  assert.equal(ui.requests[1].type,'notes');
+  assert.equal(ui.requests[1].payload.content.question,'什么是利率？');
+  assert.match(ui.elements['chat-note-status'].textContent,/已保存/);
+  ui.elements['chat-notes-open'].fire('click');
+  await ui.settle();
+  assert.equal(ui.requests[2].payload.action,'list');
+  assert.match(ui.elements['chat-notes-list'].text,/新闻原文/);
 });

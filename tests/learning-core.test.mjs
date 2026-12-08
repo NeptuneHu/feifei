@@ -9,11 +9,11 @@ const {chapters, lessons} = globalThis.FEIFEI_LEARNING_DATA;
 const core = globalThis.FEIFEI_LEARNING_CORE;
 const stateAt = count => ({completed: lessons.slice(0, count).map(lesson => lesson.id)});
 
-test('15 节知识点分为五章，每课都有例子、练习、解释和真实格式的参考链接', () => {
+test('30 节知识点分为五章，每课都有例子、练习、解释和真实格式的参考链接', () => {
   assert.equal(chapters.length, 5);
-  assert.equal(lessons.length, 15);
-  assert.equal(new Set(lessons.map(lesson => lesson.id)).size, 15);
-  for (const chapter of chapters) assert.equal(chapter.lessons.length, 3);
+  assert.equal(lessons.length, 30);
+  assert.equal(new Set(lessons.map(lesson => lesson.id)).size, 30);
+  for (const chapter of chapters) assert.equal(chapter.lessons.length, 6);
   for (const lesson of lessons) {
     assert.ok(lesson.intro.length > 15, lesson.id);
     assert.ok(lesson.points.length >= 3, lesson.id);
@@ -22,6 +22,15 @@ test('15 节知识点分为五章，每课都有例子、练习、解释和真�
     assert.equal(new Set(lesson.quiz.options).size, 3);
     assert.ok(Number.isInteger(lesson.quiz.correct) && lesson.quiz.correct >= 0 && lesson.quiz.correct < 3);
     assert.ok(lesson.refs.length > 0);
+    assert.ok(lesson.practice && lesson.duration>=5);
+    assert.equal(lesson.questions.length,3);
+    for(const question of lesson.questions){
+      assert.ok(question.id&&question.prompt&&question.explanation);
+      assert.equal(question.options.length,3);
+      assert.equal(new Set(question.options).size,3);
+      assert.ok(Number.isInteger(question.correct)&&question.correct>=0&&question.correct<3);
+    }
+    for(const video of lesson.videos)assert.equal(new URL(video.url).protocol,'https:');
     for (const ref of lesson.refs) assert.equal(new URL(ref.url).protocol, 'https:');
   }
   assert.equal(core.byId.get('change').quiz.options[core.byId.get('change').quiz.correct], '10%');
@@ -31,13 +40,15 @@ test('15 节知识点分为五章，每课都有例子、练习、解释和真�
 
 test('答错不扣除金币也不奖励，首次答对只获得一枚金币，复习不重复奖励', () => {
   const stock = core.byId.get('stock');
-  const wrong = core.answer(null, stock.id, 0);
+  const answers = stock.questions.map(q=>q.correct);
+  assert.equal(core.answer(null,stock.id,[answers[0]]).status,'invalid');
+  const wrong = core.answer(null,stock.id,[0,...answers.slice(1)]);
   assert.equal(wrong.status, 'incorrect');
   assert.equal(core.growth(wrong.state).coins, 0);
-  const correct = core.answer(wrong.state, stock.id, stock.quiz.correct);
+  const correct = core.answer(wrong.state, stock.id, answers);
   assert.equal(correct.awarded, true);
   assert.equal(core.growth(correct.state).coins, 1);
-  const review = core.answer(correct.state, stock.id, stock.quiz.correct);
+  const review = core.answer(correct.state, stock.id, answers);
   assert.equal(review.status, 'review');
   assert.equal(review.awarded, false);
   assert.equal(core.growth(review.state).coins, 1);
@@ -51,16 +62,16 @@ test('金币按完成课程推导，三个成长阶段与连续体型变化正�
   assert.equal(core.growth(stateAt(5)).stage.name, '圆滚滚猪');
   assert.equal(core.growth(stateAt(9)).stage.name, '圆滚滚猪');
   assert.equal(core.growth(stateAt(10)).stage.name, '大肥猪');
-  assert.equal(core.growth(stateAt(15)).graduated, true);
-  assert.equal(core.growth(stateAt(15)).remaining, 0);
-  for (let i = 0; i < 15; i++) assert.ok(core.growth(stateAt(i+1)).scale > core.growth(stateAt(i)).scale);
+  assert.equal(core.growth(stateAt(30)).graduated, true);
+  assert.equal(core.growth(stateAt(30)).remaining, 0);
+  for (let i = 0; i < 30; i++) assert.ok(core.growth(stateAt(i+1)).scale > core.growth(stateAt(i)).scale);
   assert.deepEqual(core.normalizeState({completed: ['stock', 'stock', 'fake'], coins: 999, lastLesson: 'fake'}), {version: 1, completed: ['stock'], lastLesson: null});
 });
 
 test('全部完成可毕业，下一课跳过已完成内容，跨标签进度可合并', () => {
   let state = core.normalizeState(null);
-  for (const lesson of lessons) state = core.answer(state, lesson.id, lesson.quiz.correct).state;
-  assert.equal(core.growth(state).coins, 15);
+  for (const lesson of lessons) state = core.answer(state, lesson.id, lesson.questions.map(q=>q.correct)).state;
+  assert.equal(core.growth(state).coins, 30);
   assert.equal(core.nextLesson(state), null);
   assert.equal(core.nextLesson({completed: ['stock']}, 'stock').id, 'index');
   assert.deepEqual(core.mergeStates({completed:['stock']}, {completed:['pmi','stock']}).completed, ['stock','pmi']);
@@ -79,4 +90,26 @@ test('本地预览提供学习页面及全部前端资源，根目录和 public 
     const response = await request(file);
     assert.equal(response.status, 200, file);
   }
+});
+
+test('衣柜解锁由真实已完成课程决定，预览数量与伪造金币不计入',()=>{
+  assert.equal(core.canChoosePet(stateAt(0),'small'),true);
+  assert.equal(core.canChoosePet(stateAt(4),'round'),false);
+  assert.equal(core.canChoosePet(stateAt(5),'round'),true);
+  assert.equal(core.canChoosePet(stateAt(9),'large'),false);
+  assert.equal(core.canChoosePet(stateAt(10),'large'),true);
+  assert.equal(core.canChoosePet({completed:[],coins:999},'large'),false);
+  assert.equal(core.canChoosePet(stateAt(15),'unknown'),false);
+});
+
+test('V2 的 15 个课程 ID 及已获金币完整保留，新题有稳定且唯一的标识',()=>{
+  const original=['stock','index','etf','change','volume','candle','interest','cpi','pmi','profit','statements','pe','risk','diversify','verify'];
+  const state=core.normalizeState({completed:original,lastLesson:'verify'});
+  assert.deepEqual(state.completed,original);
+  assert.equal(core.growth(state).coins,15);
+  assert.equal(core.growth(state).graduated,false);
+  assert.equal(core.growth(state).total,30);
+  const ids=lessons.flatMap(l=>l.questions.map(q=>q.id));
+  assert.equal(ids.length,90);
+  assert.equal(new Set(ids).size,90);
 });

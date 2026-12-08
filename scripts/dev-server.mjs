@@ -5,10 +5,17 @@ import {fileURLToPath} from 'node:url';
 import worker, {selectNews} from '../public/_worker.js';
 import {MAX_CHAT_BODY} from '../public/chat-api.js';
 import {handleAuth} from './auth-server.mjs';
+import {handleLocalForum} from './forum-local.mjs';
 import {cachedMarketResponse} from './market-cache.mjs';
-import {createDailyBrief} from './daily-brief.mjs';
+import {createMarketClose} from '../backend/market-close.mjs';
+import {createDailyBrief, createPublishedBriefSync, publishedBriefOrigin} from './daily-brief.mjs';
 
 const publicRoot = fileURLToPath(new URL('../public/', import.meta.url));
+const marketClose = createMarketClose();
+async function marketToken() {
+  return process.env.TUSHARE_TOKEN?.trim() ||
+    (await readFile(new URL('../.tushare-token', import.meta.url), 'utf8').catch(() => '')).trim().split(/\r?\n/, 1)[0];
+}
 const files = new Map([
   ['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'], ['.json', 'application/json; charset=utf-8'],
@@ -90,18 +97,23 @@ export async function handleDevRequest(request, key = process.env.DEEPSEEK_API_K
   if (url.pathname.startsWith('/api/')) {
     if (request.headers.get('sec-fetch-site') === 'cross-site') return new Response('Forbidden', {status: 403});
     if (url.pathname.startsWith('/api/auth/')) return authHandler(request);
+    if (url.pathname.startsWith('/api/forum/')) return handleLocalForum(request);
+    if (url.pathname === '/api/market-close') {
+      return marketClose(request, await marketToken());
+    }
     if (url.pathname === '/api/market-explain' && url.searchParams.size === 1 && url.searchParams.get('sample') === 'archive') {
       if (request.method !== 'GET') return new Response(null, {status: 405, headers: {allow: 'GET'}});
       return Response.json(await archiveReplay(key), {headers: {'cache-control': 'no-store'}});
     }
-    const invoke = () => worker.fetch(request, {DEEPSEEK_API_KEY: key, FEIFEI_LOCAL_PREVIEW: true, ASSETS: {fetch: asset}});
+    const invoke = () => worker.fetch(request, {DEEPSEEK_API_KEY: key, FEIFEI_LOCAL_PREVIEW: true, ASSETS: {fetch: asset},
+      FEIFEI_READ_MARKET_CLOSE: async () => (await marketClose(new Request(url), await marketToken())).json()});
     if (url.pathname === '/api/snap') return cachedMarketResponse(request, invoke, fileURLToPath(new URL('../data/cache/market/', import.meta.url)));
     return invoke();
   }
   return asset(request);
 }
 
-export function createDevServer({authHandler = handleAuth} = {}) {
+export function createDevServer({authHandler = handleAuth, syncPublishedBriefs = null} = {}) {
   return createServer(async (req, res) => {
     try {
       if (!req.url?.startsWith('/') || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(req.headers.host || '')) {
@@ -128,7 +140,10 @@ export function createDevServer({authHandler = handleAuth} = {}) {
         body = Buffer.concat(chunks);
       }
       const request = new Request(url, {method: req.method, headers: req.headers, ...(body ? {body} : {})});
+      const syncStatus = syncPublishedBriefs && new URL(url).pathname === '/data/archive.json' &&
+        ['GET', 'HEAD'].includes(request.method) ? await syncPublishedBriefs() : null;
       const response = await handleDevRequest(request, undefined, authHandler);
+      if (syncStatus) response.headers.set('x-feifei-brief-sync', syncStatus);
       res.writeHead(response.status, Object.fromEntries(response.headers));
       res.end(Buffer.from(await response.arrayBuffer()));
     } catch {
@@ -140,10 +155,17 @@ export function createDevServer({authHandler = handleAuth} = {}) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const port = Number(process.env.PORT || 8765);
-  createDevServer().listen(port, '127.0.0.1', () => {
+  const origin = await publishedBriefOrigin();
+  const syncPublishedBriefs = origin ? createPublishedBriefSync(origin) : null;
+  createDevServer({syncPublishedBriefs}).listen(port, '127.0.0.1', () => {
     console.log(`肥肥财经本地预览：http://127.0.0.1:${port}/app`);
     console.log(`AI 看盘：http://127.0.0.1:${port}/app?view=reading`);
-    if (process.env.FEIFEI_DAILY_ENABLED !== '0') createDailyBrief().start();
+    const localDaily = process.env.FEIFEI_DAILY_ENABLED;
+    if (localDaily === '1' || (!origin && localDaily !== '0')) createDailyBrief().start();
+    if (syncPublishedBriefs) {
+      syncPublishedBriefs().then(status => console.log('线上简报归档：' + (status === 'synced' ? '已同步' : '暂不可用，保留本地归档')));
+      setInterval(syncPublishedBriefs, 60_000).unref();
+    }
     console.log(process.env.DEEPSEEK_API_KEY?.trim() ? 'DeepSeek 密钥已配置（尚未验证）。' : '尚未配置 DeepSeek 密钥；可使用课堂回放。');
   });
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, writeFile, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {dailyWindow, normalizeNews, mergeNews, windowNews, collectNews, validateSelection, buildIssue, createDailyBrief} from '../scripts/daily-brief.mjs';
+import {dailyWindow, normalizeNews, mergeNews, windowNews, collectNews, validateSelection, buildIssue, createDailyBrief, createPublishedBriefSync} from '../scripts/daily-brief.mjs';
 
 const now = Date.parse('2026-11-29T14:10:00+08:00');
 const sample = (i, time='2026-11-29 13:00:00') => ({code:String(20261129000000+i),title:'测试样例 '+i,summary:'仅用于测试的虚构新闻材料，不得发布为真实财经报道。',showTime:time});
@@ -72,4 +72,37 @@ test('API失败保持旧归档并设置重试时间，重试前不重复请求�
   let r=await svc.tick();assert.equal(r.phase,'retry_wait');assert.equal(r.attempts,1);
   await svc.tick();assert.equal(calls,1);
   time+=600001;await svc.tick();assert.equal(calls,2);
+});
+
+
+test('本地同步已发布线上期次，保留已有期次并更新发布状态', async t => {
+  const root = await tempRoot(t);
+  const folder = join(root, 'public/data');
+  await mkdir(folder, {recursive:true});
+  const window = dailyWindow(now);
+  const items = validateSelection({items:[select(sample(1).code)]}, mergeNews([sample(1)], now));
+  const today = buildIssue(window, items, {now, complete:true});
+  const older = {...today, date:'2026-11-28'};
+  await writeFile(join(folder, 'archive.json'), JSON.stringify([older]));
+  let calls = 0;
+  const sync = createPublishedBriefSync('https://archive.example.test', {
+    root, now:() => now,
+    fetcher:async url => {
+      calls++;
+      assert.equal(url.pathname, '/data/archive.json');
+      return Response.json([today, older, {...today, date:'2026-11-30'}]);
+    },
+    publish: async (rows, _root, args) => {
+      assert.deepEqual(rows, [today]);
+      assert.deepEqual(args, ['--sync-published']);
+      await writeFile(join(folder, 'archive.json'), JSON.stringify([...rows, older]));
+    }
+  });
+  assert.deepEqual(await Promise.all([sync(), sync()]), ['synced', 'synced']);
+  assert.equal(await sync(), 'synced');
+  assert.equal(calls, 1);
+  const status = JSON.parse(await readFile(join(folder, 'daily-status.json'), 'utf8'));
+  assert.equal(status.date, today.date);
+  assert.equal(status.phase, 'published');
+  assert.equal(status.count, 1);
 });

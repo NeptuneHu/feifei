@@ -40,7 +40,7 @@
     if (previous !== (user?.id || null)) generation++;
     syncState = user ? '个人进度已同步' : '';
     render();
-    window.dispatchEvent(new CustomEvent('feifei:auth-change',{detail:{user,progress}}));
+    window.dispatchEvent(new CustomEvent('feifei:auth-change',{detail:{user,progress,appearance:data?.appearance}}));
   }
   function setMessage(message) { const el=$('auth-message');el.textContent=message || '';el.hidden=!message; }
   function setMode(value) {
@@ -98,7 +98,24 @@
     });
     return pending;
   }
-  window.FEIFEI_AUTH={getUser:()=>user,open,saveProgress};
+  function saveAppearance(pet) {
+    if(!user)return Promise.resolve(null);
+    const id=user.id,epoch=generation;
+    pending=pending.then(async()=>{
+      if(user?.id!==id || generation!==epoch)return null;
+      try {
+        const data=await request('appearance',{accountId:id,pet});
+        if(user?.id!==id || generation!==epoch)return null;
+        syncState='桌宠外观已同步';render();return data.appearance;
+      }catch(error){
+        if(user?.id!==id || generation!==epoch)return null;
+        syncState='外观已选择 · 云端同步未成功';render();
+        return null;
+      }
+    });
+    return pending;
+  }
+  window.FEIFEI_AUTH={getUser:()=>user,open,saveProgress,saveAppearance};
   if(!$('auth-form'))return;
   $('auth-open').addEventListener('click',open);$('learn-auth-link').addEventListener('click',open);$('auth-logout').addEventListener('click',logout);
   $('auth-close').addEventListener('click',()=>$('auth-dialog').close());

@@ -2,7 +2,8 @@
 .learning-view {min-width:0;padding-bottom:20px;color:var(--ink)}
 .learn-symbols {position:absolute;overflow:hidden;pointer-events:none}
 .side .nav-learning {display:flex;align-items:center;gap:8px;justify-content:space-between;font-weight:650}
-.learn-nav-coin {display:grid;place-items:center;width:19px;height:19px;background:#ffdf90;color:#b27834;border:1px solid #e6b86a;border-radius:50%;font-size:10px;line-height:1}
+.learn-nav-coin {display:grid;place-items:center;flex:0 0 19px;width:19px;height:19px;box-sizing:border-box;background:#ffdf90;color:#b27834;border:1px solid #e6b86a;border-radius:50%;line-height:1}
+.learn-nav-coin svg {display:block;width:12px;height:12px}
 .learn-page-head {display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 18px}
 .learn-page-head h1 {margin:0 0 6px;font-size:28px;line-height:1.25;letter-spacing:-.04em}
 .learn-page-head>div>p:last-child {font-size:13px;color:var(--muted);margin:0}
@@ -146,3 +147,23 @@
 @media (max-width:790px) {.learn-layout {grid-template-columns:1fr}.learn-hero {position:relative;top:auto}.learn-pig-stage {height:195px}.learn-hero-top {gap:14px}.learn-milestones {grid-template-columns:repeat(3,minmax(0,1fr))}.learn-map-head {align-items:center}.learn-lesson-head,.learn-content,.learn-quiz {padding-left:16px;padding-right:16px}.learn-lesson-top {padding-left:16px;padding-right:16px}.learn-page-head h1 {font-size:24px}.learn-course-tag {font-size:10px}}
 @media (max-width:385px) {.learn-page-head {align-items:flex-start}.learn-course-tag {display:none}.learn-lesson-head h2 {font-size:21px}.learn-coin-count strong {font-size:20px}}
 @media (prefers-reduced-motion:reduce) {#learn-growth-pig,.learn-pig-shadow {transition:none}.learn-stage-spark,.learn-feedback,.learn-pig-stage.is-feeding #learn-growth-pig,.learn-flight-coin.flying,.learn-feed-burst {animation:none}}
+
+/* V3 wardrobe: actual earned unlocks, never the growth preview slider. */
+.learn-wardrobe{margin-top:16px;padding:14px;border:1px solid #ecd3dc;border-radius:18px;background:#fffafa;text-align:left}
+.wardrobe-head{display:flex;justify-content:space-between;align-items:center;gap:6px}
+.wardrobe-head h3{font-size:17px;margin:0;color:#442b35}.wardrobe-head span{font-size:11px;color:#906073;white-space:nowrap}
+.learn-wardrobe>p{font-size:12px;color:#86656f;line-height:1.5;margin:8px 0 10px}
+.wardrobe-list,.wardrobe-moods{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.wardrobe-pet{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:0;background:white;border:1px solid #ead5dc;border-radius:12px;padding:5px 2px 8px;color:#71394c;cursor:pointer}
+.wardrobe-pet img{width:100%;height:62px;object-fit:contain}.wardrobe-pet strong{font-size:11px;white-space:nowrap}.wardrobe-pet small{font-size:10px;margin-top:4px;color:#936172}
+.wardrobe-pet.selected{background:#fce7ef;border:2px solid #d66b91}.wardrobe-pet:disabled{opacity:.52;cursor:not-allowed}
+.wardrobe-moods{margin:10px 0 8px}.wardrobe-mood{display:flex;flex-direction:column;align-items:center;background:#fdf0f4;border-radius:9px;padding:3px 2px 7px}.wardrobe-mood svg{width:100%;height:48px;display:block}.wardrobe-mood small{font-size:10px;color:#805565}
+.wardrobe-sync{display:block;text-align:center;padding:9px;background:#a9406a;color:#fff!important;border-radius:10px;text-decoration:none;font-size:12px;font-weight:700}
+.wardrobe-help{display:block;margin-top:6px;font-size:10px;line-height:1.45;color:#9b7785}
+
+.learn-practice,.learn-videos{margin:16px 0;padding:14px 15px;background:#fff4f5;border:1px solid #ead9de;border-radius:12px}
+.learn-practice h3,.learn-videos h3{font-size:15px;margin:0 0 6px;color:#83536a}
+.learn-practice p,.learn-videos p{font-size:13px;line-height:1.65;margin:0;color:#795560}
+#learn-lesson-videos{display:grid;gap:6px;margin-top:9px}
+.learn-video-link{display:block;padding:8px 10px;border-radius:8px;background:white;border:1px solid #eedee4;color:#a9406a;font-size:13px;text-decoration:none}
+.learn-quiz-progress{font-size:12px;color:#a77633;margin:12px 0 0}

@@ -12,6 +12,7 @@ let prefs = {
   quiet: typeof saved.quiet === 'boolean' ? saved.quiet : false,
   float: typeof saved.float === 'boolean' ? saved.float : true,
   size: Math.max(75, Math.min(125, Number(saved.size) || 100)),
+  cardHeight: Math.max(220, Math.min(1200, Number(saved.cardHeight) || 460)),
   position: saved.position && Number.isFinite(saved.position.x) && Number.isFinite(saved.position.y) ? saved.position : null,
   seen: typeof saved.seen === 'string' ? saved.seen : '',
   nudged: typeof saved.nudged === 'string' ? saved.nudged : '',
@@ -19,6 +20,7 @@ let prefs = {
   sectors: Array.isArray(saved.sectors) ? saved.sectors.filter((id) => typeof id === 'string') : [],
   stocks: Array.isArray(saved.stocks) ? saved.stocks.filter((code) => /^\d{6}$/.test(code)).slice(0, 6) : []
 };
+let selectedAppearance = native ? (window.FEIFEI_NATIVE_APPEARANCE || 'small') : (window.FEIFEI_LEARN?.getSelectedPet() || 'small');
 let mood = 'good', period = 'daily', activeView = 'today', isDesktop = false, toastTimer;
 let focusIndex = '上证指数';
 const moods = {
@@ -159,6 +161,7 @@ function applyPrefs() {
   $$('[data-pref="float"]').forEach((el) => { el.checked = prefs.float; });
   $$('[data-pref="size"]').forEach((el) => { el.value = prefs.size; });
   $('#pet-widget').style.setProperty('--pet-scale', prefs.size / 100);
+  if (!native) $('#pet-card').style.setProperty('--pet-card-height', prefs.cardHeight + 'px');
   const preview = $('#settings-pet-preview');
   if (preview) preview.style.setProperty('--pet-preview-scale', prefs.size / 100);
   const sizeLabel = $('#preview-size');
@@ -175,9 +178,28 @@ function syncNative() {
       size: prefs.size,
       open,
       float: prefs.float,
-      cardHeight: open ? Math.ceil(card.getBoundingClientRect().height) : 0
+      cardHeight: prefs.cardHeight
     });
   });
+}
+// The native host owns the effective height, which may be limited by the screen.
+// Never measure the collapsed WebView to determine the requested height.
+window.onNativeCardHeight = (height, save = false) => {
+  if (!Number.isFinite(height) || height <= 0) return;
+  $('#pet-card').style.setProperty('--pet-card-height', height + 'px');
+  if (save) {
+    prefs.cardHeight = Math.max(220, Math.min(1200, height));
+    savePreferences();
+  }
+};
+function setPetCardHeight(height, save = false) {
+  prefs.cardHeight = Math.max(220, Math.min(1200, height));
+  if (native) syncNative();
+  else {
+    $('#pet-card').style.setProperty('--pet-card-height', prefs.cardHeight + 'px');
+    clampPet();
+  }
+  if (save) savePreferences();
 }
 function toast(text) {
   clearTimeout(toastTimer);
@@ -202,14 +224,32 @@ function sourceLink(url, label) {
   return link;
 }
 
+function setPetChat(open) {
+  const slot = $('#pet-chat');
+  if (slot.hidden === !open) return;
+  const reading = $('#view-reading');
+  if (open) slot.append(reading);
+  else $('#view-learning').before(reading);
+  reading.hidden = !(open || activeView === 'reading');
+  slot.hidden = !open;
+  $('#pet-card').classList.toggle('pet-chat-open', open);
+  $('#pet-card-label').hidden = open;
+  $('#pet-chat-back').hidden = !open;
+  $('#pet-chat-web').hidden = !open;
+}
 function openChat(item) {
   if ($('#detail-dialog').open) $('#detail-dialog').close();
-  if (native) {
-    bridge('web', {view: 'reading'});
-    return;
+  if (native || isDesktop) {
+    if ($('#pet-card').hidden) toggleCard(true);
+    setPetChat(true);
+    window.FEIFEI_CHAT?.activate();
+    if (!item) {
+      if (native) bridge('chatFocus');
+      else if (window.matchMedia('(pointer:fine)').matches) $('#chat-input').focus({preventScroll:true});
+    }
+  } else {
+    view('reading');
   }
-  if (isDesktop) desktop(false);
-  view('reading');
   if (item && !window.FEIFEI_CHAT?.selectNews(item)) toast('肥肥还在回答上一条消息，请稍后再试。');
 }
 function chatAboutFlash(index) {
@@ -379,7 +419,7 @@ function showFlash(index) {
   body.append(el('p', null, `${flashPublisher(item)} · ${item.published_at || ''}`));
   const href = flashHref(item);
   if (href) body.append(sourceLink(href, '打开原文 ↗'));
-  if (!native) body.append(chatNewsButton(index));
+  body.append(chatNewsButton(index));
   dialog(title, body, flashPublisher(item));
 }
 function renderFlashStories(items) {
@@ -418,7 +458,7 @@ function renderFlashPet(items) {
     const href = flashHref(item);
     if (href) node.append(sourceLink(href, '查看原文'));
     node.append(record);
-    if (!native) node.append(chatNewsButton(index, '解读'));
+    node.append(chatNewsButton(index, '解读'));
     box.append(node);
   });
   window.FEIFEI_MOTION?.list(box, '.pet-item', box.closest('.pet-scroll'), showFlash);
@@ -721,12 +761,142 @@ function archivedIssues() {
   }
   return [...issues.values()].sort((a, b) => b.date.localeCompare(a.date));
 }
+const BRIEF_TOPICS = [
+  {id:'ai', label:'人工智能', keywords:/人工智能|大语言模型|大模型|智能体|生成式|机器学习|算力|具身智能|\bAI\b/i},
+  {id:'chips', label:'芯片半导体', keywords:/芯片|半导体|晶圆|光刻|集成电路|英伟达|\bGPU\b/i},
+  {id:'energy', label:'新能源', keywords:/新能源|电动汽车|纯电|光伏|风电|锂电|动力电池|储能|氢能|充电桩/i},
+  {id:'rates', label:'货币与利率', keywords:/货币政策|利率|加息|降息|降准|美联储|国债|央行/i},
+  {id:'companies', label:'公司与融资', keywords:/财报|业绩|净利润|营收|融资|并购|回购|辅导备案|\bIPO\b/i},
+  {id:'trade', label:'国际贸易', keywords:/关税|国际贸易|出口管制|贸易协定|贸易谈判|跨境贸易|进出口|碳边境/i}
+];
+const BRIEF_TOPIC_KEY = 'feifei-brief-topics';
+const BRIEF_TOPIC_PAGE_SIZE = 8;
+let topicFilter = 'all';
+let topicLimit = BRIEF_TOPIC_PAGE_SIZE;
+let topicRenderKey = '';
+const readBriefTopics = () => {
+  try {
+    const ids = JSON.parse(localStorage.getItem(BRIEF_TOPIC_KEY) || '[]');
+    return new Set(BRIEF_TOPICS.filter(topic => Array.isArray(ids) && ids.includes(topic.id)).map(topic => topic.id));
+  } catch { return new Set(); }
+};
+let followedBriefTopics = readBriefTopics();
+
+function matchedBriefTopics(title, excerpt) {
+  return BRIEF_TOPICS.filter(topic => topic.keywords.test(title + ' ' + excerpt));
+}
+
+function matchingBriefReports(issues, topics) {
+  const seen = new Set();
+  const reports = [];
+  for (const issue of issues) {
+    const daily = issue.editions.daily;
+    for (const item of [...daily.digest, ...daily.stories]) {
+      const excerpt = item.excerpt ?? item.text;
+      const matches = matchedBriefTopics(item.title, excerpt).filter(topic => topics.has(topic.id));
+      if (!matches.length || seen.has(item.url)) continue;
+      seen.add(item.url);
+      reports.push({item, issueDate:issue.date, excerpt, matches});
+    }
+  }
+  return reports.sort((a, b) => b.issueDate.localeCompare(a.issueDate) ||
+    b.item.publishedAt.localeCompare(a.item.publishedAt));
+}
+
+function updateTopicButton(button) {
+  const topic = BRIEF_TOPICS.find(row => row.id === button.dataset.followBriefTopic);
+  if (!topic) return;
+  const followed = followedBriefTopics.has(topic.id);
+  button.textContent = followed ? `已关注 ${topic.label}` : `＋ 关注${topic.label}`;
+  button.setAttribute('aria-pressed', String(followed));
+}
+
+function topicFollowButton(topic) {
+  const button = el('button', 'brief-topic-chip');
+  button.type = 'button';
+  button.dataset.followBriefTopic = topic.id;
+  updateTopicButton(button);
+  return button;
+}
+
+function renderBriefTopicResults(issues) {
+  const picker = $('#brief-topic-picker');
+  if (!picker) return;
+  if (!picker.childElementCount) picker.append(...BRIEF_TOPICS.map(topicFollowButton));
+  if (topicFilter !== 'all' && !followedBriefTopics.has(topicFilter)) topicFilter = 'all';
+  const key = JSON.stringify([[...followedBriefTopics], topicFilter, topicLimit, issues.map(i => [i.date, i.generatedAt])]);
+  if (key === topicRenderKey) return;
+  topicRenderKey = key;
+
+  const filters = $('#brief-topic-filter');
+  const results = $('#brief-topic-results');
+  const status = $('#brief-topic-status');
+  const more = $('#brief-topic-more');
+  filters.replaceChildren();
+  results.replaceChildren();
+  more.hidden = true;
+  filters.hidden = !followedBriefTopics.size;
+  if (!followedBriefTopics.size) {
+    status.textContent = '关注感兴趣的主题，相关报道会集中在这里。';
+    return;
+  }
+
+  const activeFilters = [{id:'all', label:'全部关注'}, ...BRIEF_TOPICS.filter(topic => followedBriefTopics.has(topic.id))];
+  for (const topic of activeFilters) {
+    const button = el('button', 'brief-topic-chip', topic.label);
+    button.type = 'button';
+    button.dataset.briefTopicFilter = topic.id;
+    button.setAttribute('aria-pressed', String(topic.id === topicFilter));
+    filters.append(button);
+  }
+
+  const selectedTopics = topicFilter === 'all' ? followedBriefTopics : new Set([topicFilter]);
+  const reports = matchingBriefReports(issues, selectedTopics);
+  status.textContent = reports.length ? `匹配到 ${reports.length} 篇历期报道 · 按标题和摘录匹配` : '已发布简报里暂时没有匹配报道。';
+  for (const {item, issueDate, excerpt, matches} of reports.slice(0, topicLimit)) {
+    const article = el('article', 'brief-topic-report');
+    const actions = el('div', 'brief-topic-report-actions');
+    const issueLink = el('button', 'text-button', '阅读本期简报');
+    issueLink.type = 'button';
+    issueLink.dataset.archive = issueDate;
+    actions.append(sourceLink(item.url, '查看原文 ↗'), issueLink);
+    const snippet = excerpt.length > 150 ? excerpt.slice(0, 150) + '…' : excerpt;
+    article.append(
+      el('p', 'brief-topic-meta', `${issueDate} 期 · ${matches.map(topic => topic.label).join(' / ')}`),
+      el('h4', null, item.title), el('p', 'brief-topic-excerpt', snippet), actions
+    );
+    results.append(article);
+  }
+  more.hidden = reports.length <= topicLimit;
+}
+
+function changeBriefTopic(id) {
+  if (!BRIEF_TOPICS.some(topic => topic.id === id)) return;
+  if (followedBriefTopics.has(id)) followedBriefTopics.delete(id);
+  else followedBriefTopics.add(id);
+  try {
+    localStorage.setItem(BRIEF_TOPIC_KEY, JSON.stringify([...followedBriefTopics]));
+  } catch {}
+  topicLimit = BRIEF_TOPIC_PAGE_SIZE;
+  $$('[data-follow-brief-topic]').forEach(updateTopicButton);
+  renderBriefTopicResults(archivedIssues());
+}
+
+function appendTopicActions(article, title, excerpt) {
+  const topics = matchedBriefTopics(title, excerpt);
+  if (!topics.length) return;
+  const actions = el('div', 'brief-topic-chips');
+  actions.append(...topics.map(topicFollowButton));
+  article.append(actions);
+}
+
 function renderArchive() {
   const list = $('#archive-list');
   if (!list) return;
   list.replaceChildren();
   const intro = $('#archive-intro');
   const issues = archivedIssues();
+  renderBriefTopicResults(issues);
   if (intro) intro.textContent = issues.length ? `共 ${issues.length} 期 · 最新已发布 ${issues[0].date}。尚未发布的日期不会显示。` : '暂无已发布简报。';
   for (const issue of issues) {
     const button = el('button', 'archive-row');
@@ -736,6 +906,14 @@ function renderArchive() {
     label.append(document.createTextNode(issue.date.replaceAll('-', '.')), el('small', null, '科技与财经简报'));
     button.append(label, el('b', null, `${issue.editions.daily.title} ↗`));
     list.append(button);
+  }
+}
+function graphLinks(container,title,text) {
+  const matches=window.FEIFEI_GRAPH_CORE?.match(title+' '+text,2)||[];
+  for(const result of matches){
+    const b=el('button','graph-article-link','知识图谱 · '+result.node.label+' ↗');b.type='button';
+    b.addEventListener('click',()=>window.dispatchEvent(new CustomEvent('feifei:open-graph',{detail:{id:result.node.id}})));
+    container.append(b);
   }
 }
 function renderDigest(box, current) {
@@ -751,11 +929,15 @@ function renderDigest(box, current) {
         el('p', 'digest-insight', '肥肥解读：' + item.insight),
         el('p', 'muted', (item.scope === 'international' ? '国际' : '国内') + ' · 东方财富快讯 · ' + item.publishedAt),
         sourceLink(item.url, '查看原文 ↗'));
+      graphLinks(article,item.title,item.excerpt);
+      appendTopicActions(article,item.title,item.excerpt);
       box.append(article);
     }
   }
 }
 let dailyStatus = null;
+let dailyArchiveState = 'loading';
+let pendingArchiveDay = '';
 function paintDailyEntry() {
   const today = shanghaiToday();
   const issue = archivedIssues().find(row => row.date === today);
@@ -764,14 +946,20 @@ function paintDailyEntry() {
   let label = '每日 14:00 · 北京时间';
   const notes = {collecting:'正在采集 · 请稍候',generating:'AI 正在整理 · 请稍候',retry_wait:'暂未生成 · 将自动重试',news_unavailable:'暂无可用新闻 · 将自动重试',retry_exhausted:'本期暂未发布 · 请检查接口',missing_key:'等待配置 AI 接口'};
   if (edition) label = `${today} · ${edition.digest.length ? edition.digest.length + ' 条精选' : '已发布'}`;
-  else if (notes[state]) label = notes[state];
-  else if (beijingParts().hh >= 14) label = '本期尚未发布 · 每日 14:00';
+  else if (beijingParts().hh >= 14) {
+    if (dailyArchiveState === 'loading') label = '正在读取今日简报…';
+    else if (state === 'published') label = '已发布 · 正在同步正文';
+    else if (notes[state]) label = notes[state];
+    else if (dailyArchiveState === 'unavailable') label = '简报同步暂不可用 · 将自动重试';
+    else label = '本期尚未发布 · 每日 14:00';
+  }
   $$('[data-daily-entry]').forEach(node => {
     const button = node.querySelector('button');
     const text = node.querySelector('small');
     if (text) text.textContent = label;
     if (button) {button.disabled = !issue; button.dataset.archive = issue ? today : '';}
   });
+  window.FEIFEI_FORUM?.refreshBriefBar();
 }
 // Local archive rows are merged by publication date, never overwriting newer content.
 function mergeLocalArchive(rows) {
@@ -789,41 +977,42 @@ function mergeLocalArchive(rows) {
   window.FEIFEI_BRIEF = next[0];
   if (changed || !brief) {brief = acceptBrief(next[0]); render(); checkReminder();}
   paintDailyEntry();
+  if (pendingArchiveDay && issues.has(pendingArchiveDay)) {
+    const day = pendingArchiveDay;
+    pendingArchiveDay = '';
+    if (activeView === 'history') showArchive(day);
+  }
 }
 window.onLocalArchive = mergeLocalArchive;
 window.onNativeDailyStatus = status => {
   if (status && typeof status === "object") {dailyStatus = status; paintDailyEntry();}
 };
-window.onNativeArchive = rows => {
+window.onNativeArchive = (rows, synced = true) => {
   const accepted = (Array.isArray(rows) ? rows : []).filter(row => {
     const issue = acceptBrief(row);
     return issue && /^\d{4}-\d{2}-\d{2}$/.test(issue.date) && issue.editions.daily.status === 'published';
   });
+  dailyArchiveState = Array.isArray(rows) && synced ? 'ready' : 'unavailable';
   mergeLocalArchive(accepted);
+  paintDailyEntry();
   if (accepted.length) bridge('saveIssues', {issues: accepted});
 };
 async function refreshDaily() {
   if (native && location.protocol === 'file:') {bridge('archive'); return;}
   if (location.protocol === 'file:') return;
-  try {
-    const result = await fetch('data/archive.json', {cache:'no-store'});
-    if (result.ok) {
-      const rows = await result.json();
-      if (Array.isArray(rows)) {
-        const latest = rows.filter(row => acceptBrief(row)).sort((a,b)=>String(b.date).localeCompare(String(a.date)))[0];
-        if (latest) {
-          const changed = latest.generatedAt !== window.FEIFEI_BRIEF?.generatedAt || rows.length !== (window.FEIFEI_ARCHIVE || []).length;
-          window.FEIFEI_ARCHIVE = rows;
-          window.FEIFEI_BRIEF = latest;
-          if (changed) {brief = acceptBrief(latest); render(); checkReminder();}
-        }
-      }
-    }
-  } catch {}
-  try {
-    const res = await fetch('data/daily-status.json', {cache:'no-store'});
-    if (res.ok) dailyStatus = await res.json();
-  } catch {}
+  const [archive, status] = await Promise.allSettled([
+    fetch('data/archive.json', {cache:'no-store', signal:AbortSignal.timeout(20_000)}),
+    fetch('data/daily-status.json', {cache:'no-store', signal:AbortSignal.timeout(10_000)})
+  ]);
+  if (status.status === 'fulfilled' && status.value.ok) {
+    const current = await status.value.json().catch(() => null);
+    if (current) dailyStatus = current;
+  }
+  const response = archive.status === 'fulfilled' ? archive.value : null;
+  const rows = response?.ok ? await response.json().catch(() => null) : null;
+  dailyArchiveState = Array.isArray(rows) && response.headers.get('x-feifei-brief-sync') !== 'unavailable'
+    ? 'ready' : 'unavailable';
+  if (Array.isArray(rows)) mergeLocalArchive(rows);
   paintDailyEntry();
 }
 function showArchive(day) {
@@ -838,10 +1027,46 @@ function showArchive(day) {
     const article = el('article', 'story');
     article.append(el('h3', null, story.title), el('p', null, story.text),
       el('p', 'muted', `${story.publisher} · ${shownTime(story.publishedAt)}`), sourceLink(story.url, '查看原文 ↗'));
+    graphLinks(article,story.title,story.text);
+    appendTopicActions(article,story.title,story.text);
     body.append(article);
   }
+  if (current.digest.length || current.stories.length) {
+    const topicLink = el('button', 'brief-topic-control', '查看我的专题');
+    topicLink.type = 'button';
+    topicLink.addEventListener('click', () => {
+      $('#detail-dialog').close();
+      if (isDesktop) desktop(false);
+      view('history');
+      $('#brief-topic-edit').focus({preventScroll:true});
+    });
+    body.prepend(topicLink);
+  }
+  const discussion=window.FEIFEI_FORUM?.mountBriefDiscussion(issue.date);if(discussion)body.append(discussion);
   dialog(current.title, body, issue.date);
 }
+window.FEIFEI_GRAPH_CONTEXT=()=>archivedIssues().slice(0,5).flatMap(issue=>{
+  const daily=issue.editions.daily;
+  return [...(daily.digest||[]).map(item=>({date:issue.date,title:item.title,text:item.excerpt||''})),...(daily.stories||[]).map(item=>({date:issue.date,title:item.title,text:item.text||''}))];
+});
+window.addEventListener('feifei:open-graph',event=>{
+  if(native)return;
+  if($('#detail-dialog').open)$('#detail-dialog').close();
+  if(isDesktop)desktop(false);
+  window.FEIFEI_GRAPH?.setNode(event.detail?.id);view('graph');
+});
+window.FEIFEI_BRIEF_ACCESS={latest:()=>{const rows=archivedIssues();const today=shanghaiToday();const selected=rows.find(row=>row.date===today)||rows[0];return selected?{date:selected.date,today:selected.date===today}:null;}};
+window.addEventListener('feifei:open-brief',event=>{
+  const day=event.detail?.date;
+  if(!archivedIssues().some(row=>row.date===day)){toast('该期简报暂未载入，请刷新后重试。');return;}
+  showArchive(day);
+});
+window.addEventListener('feifei:open-brief-forum',event=>{
+  if(native)return;
+  if($('#detail-dialog').open)$('#detail-dialog').close();
+  window.FEIFEI_FORUM?.setBriefDate(event.detail?.date);
+  view('forum');
+});
 function render() {
   const current = edition();
   const note = $('#brief-note');
@@ -885,10 +1110,58 @@ function render() {
   });
   syncNative();
 }
+function renderPetAppearance(id, value) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS,'svg');
+  svg.setAttribute('viewBox','0 0 2560 2040');
+  svg.setAttribute('preserveAspectRatio','xMidYMid meet');
+  svg.setAttribute('aria-hidden','true');
+  const draw=(tag,attrs)=>{const el=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));svg.append(el);return el;};
+  if (!['small','round','large'].includes(id)) id='small';
+  if (!['good','bad','uncertain'].includes(value)) value='uncertain';
+  const body=id==='small'?value:'growth-'+id;
+  const artwork = draw('image',{href:'assets/pig/'+body+'.png',x:0,y:0,width:2560,height:2040});
+  // Absolute URL also works for the bundled file: page in the native desktop.
+  artwork.setAttribute('href',new URL('assets/pig/'+body+'.png',document.baseURI).href);
+  if(id==='small')return svg;
+  const eyes=id==='round'?[[772,1118],[1138,1192]]:[[782,1107],[1137,1181]];
+  const colors=id==='round'?['#facab5','#fcd5c4']:['#fce0d1','#fde2d4'];
+  if(value==='good') {
+    eyes.forEach(([x,y],i)=>{
+      // Match adjacent skin while replacing only the open-eye glyph with a smile.
+      draw('ellipse',{cx:x,cy:y,rx:67,ry:72,fill:colors[i]});
+      draw('path',{d:`M ${x-48} ${y+17} Q ${x} ${y-71} ${x+48} ${y+17}`,fill:'none',stroke:'#38241f','stroke-width':19,'stroke-linecap':'round'});
+    });
+  } else if(value==='bad') {
+    eyes.forEach(([x,y])=>draw('path',{d:`M ${x+26} ${y+48} Q ${x+73} ${y+111} ${x+29} ${y+119} Q ${x-10} ${y+113} ${x+26} ${y+48} Z`,fill:'#7ec5ee',stroke:'#639bbf','stroke-width':5}));
+  } else {
+    eyes.forEach(([x,y],i)=>draw('path',{d:`M ${x-36} ${y-83} Q ${x} ${y-106+(i?8:-8)} ${x+34} ${y-81}`,stroke:'#975a58','stroke-width':9,fill:'none','stroke-linecap':'round'}));
+  }
+  return svg;
+}
+window.FEIFEI_PET_RENDER = renderPetAppearance;
+window.addEventListener('feifei:appearance-change',event=>{
+  if(native)return;
+  if(['small','round','large'].includes(event.detail?.id)){selectedAppearance=event.detail.id;setMood(mood);}
+});
+window.onNativeAppearance = id => {
+  if(native&&['small','round','large'].includes(id)){selectedAppearance=id;setMood(mood);}
+};
 function setMood(value, message) {
   if (!moods[value]) return;
   mood = value;
-  $$('.pig-image').forEach((img) => { img.src = `assets/pig/${value}.png?v=tone-20261128`; img.alt = message ? `肥肥，${message}` : moods[value].alt; });
+  $$('.pig-image').forEach((img) => {
+    const label = message ? `肥肥，${message}` : moods[value].alt;
+    if (img.getAttribute('data-pet-style')===selectedAppearance && img.getAttribute('data-pet-mood')===value) {img.setAttribute('aria-label',label);return;}
+    const picture = renderPetAppearance(selectedAppearance, value);
+    picture.setAttribute('data-pet-style',selectedAppearance);
+    picture.setAttribute('data-pet-mood',value);
+    picture.setAttribute('class', 'pig-image');
+    picture.removeAttribute('aria-hidden');
+    picture.setAttribute('role','img');
+    picture.setAttribute('aria-label',label);
+    img.replaceWith(picture);
+  });
   $$('[data-mood]').forEach((btn) => btn.classList.toggle('selected', btn.dataset.mood === value));
   if (!$('#pet-widget').classList.contains('has-pending')) {
     const speech = $('#preview-speech');
@@ -904,17 +1177,24 @@ function setFloat(on) {
 function view(value) {
   activeView = value;
   $$('.view').forEach((node) => { node.hidden = node.id !== `view-${value}`; });
-  $$('[data-view]').forEach((node) => node.classList.toggle('active', node.dataset.view === value));
+  $$('[data-view]').forEach((node) => node.classList.toggle('active', node.dataset.view === value || (value === 'graph' && node.dataset.view === 'learning' && node.classList.contains('nav-link'))));
   window.scrollTo(0, 0);
   if (value === 'today') refreshLive();
   if (value === 'reading') window.FEIFEI_CHAT?.activate();
   if (value === 'learning') window.FEIFEI_LEARN?.activate();
+  if (value === 'forum') window.FEIFEI_FORUM?.activate();
+  if (value === 'graph') window.FEIFEI_GRAPH?.activate();
 }
 window.addEventListener('feifei:open-learning', event => {
-  if (native) return;
+  if (native) { bridge('web', {view:'learning', lesson:event.detail?.lessonId}); return; }
   if (isDesktop) desktop(false);
   view('learning');
   if (event.detail?.lessonId) window.FEIFEI_LEARN?.openLesson(event.detail.lessonId);
+});
+window.addEventListener('feifei:ask-forum', event => {
+  if (native) return;
+  openChat();
+  if (event.detail?.question) window.FEIFEI_CHAT?.ask(event.detail.question);
 });
 window.addEventListener('feifei:ask-lesson', event => {
   if (native || typeof event.detail?.question !== 'string') return;
@@ -929,6 +1209,7 @@ function markSeen() {
   persist();
 }
 function toggleCard(open) {
+  if (!open) setPetChat(false);
   $('#pet-card').hidden = !open;
   $('#pet-bubble').hidden = open;
   if (open) {
@@ -971,7 +1252,7 @@ function clampPet() {
   const widget = $('#pet-widget');
   const card = $('#pet-card');
   const cardOpen = !card.hidden;
-  if (cardOpen) card.style.maxHeight = `${Math.max(160, innerHeight - 90 - widget.offsetHeight - 65)}px`;
+  if (cardOpen) card.style.maxHeight = `${Math.max(120, innerHeight - 85 - widget.offsetHeight - 60 - 14)}px`;
   const petRect = widget.getBoundingClientRect();
   const content = cardOpen ? card : $('#pet-bubble');
   const contentRect = content.getBoundingClientRect();
@@ -990,6 +1271,7 @@ function clampPet() {
   widget.style.bottom = 'auto';
 }
 function desktop(on) {
+  if (!on) setPetChat(false);
   isDesktop = on;
   $('#website').hidden = on;
   $('#desktop').hidden = !on;
@@ -1007,6 +1289,7 @@ function desktop(on) {
 }
 function resetPet() {
   prefs.size = 100;
+  prefs.cardHeight = 460;
   delete prefs.position;
   $('#pet-widget').style.left = '';
   $('#pet-widget').style.top = '';
@@ -1035,6 +1318,14 @@ document.addEventListener('click', (e) => {
   if (btn.dataset.view) view(btn.dataset.view);
   if (btn.dataset.pick) selectIndex(btn.dataset.pick);
   if (btn.dataset.archive) showArchive(btn.dataset.archive);
+  if (btn.dataset.followBriefTopic) changeBriefTopic(btn.dataset.followBriefTopic);
+  if (btn.dataset.briefTopicFilter) {
+    const id = btn.dataset.briefTopicFilter;
+    topicFilter = id;
+    topicLimit = BRIEF_TOPIC_PAGE_SIZE;
+    renderBriefTopicResults(archivedIssues());
+    $(`[data-brief-topic-filter="${id}"]`)?.focus({preventScroll:true});
+  }
   if (btn.dataset.source !== undefined) showFlash(Number(btn.dataset.source));
   if (btn.dataset.quote) showQuote(btn.dataset.quote);
   if (btn.dataset.sector) {
@@ -1093,6 +1384,24 @@ document.addEventListener('input', (e) => {
   persist();
 });
 $('#source-policy').onclick = () => dialog('来源说明', '<p>每条消息标注发布机构、时间与原文。外文保留原文。</p><p>指数来自交易所，标注更新时间。打开后按交易所快照刷新。</p>', '来源');
+$('#brief-topic-edit').addEventListener('click', event => {
+  const picker = $('#brief-topic-picker');
+  picker.hidden = !picker.hidden;
+  event.currentTarget.setAttribute('aria-expanded', String(!picker.hidden));
+  event.currentTarget.textContent = picker.hidden ? '管理关注' : '收起主题';
+});
+$('#brief-topic-more').addEventListener('click', () => {
+  const previousCount = $('#brief-topic-results').childElementCount;
+  topicLimit += BRIEF_TOPIC_PAGE_SIZE;
+  renderBriefTopicResults(archivedIssues());
+  $('#brief-topic-results').children[previousCount]?.querySelector('a')?.focus();
+});
+window.addEventListener('storage', event => {
+  if (event.key !== BRIEF_TOPIC_KEY) return;
+  followedBriefTopics = readBriefTopics();
+  $$('[data-follow-brief-topic]').forEach(updateTopicButton);
+  renderBriefTopicResults(archivedIssues());
+});
 $('#close-dialog').onclick = $('#dialog-done').onclick = () => $('#detail-dialog').close();
 $('#detail-dialog').addEventListener('click', (e) => {
   if (e.target === $('#detail-dialog')) {
@@ -1105,6 +1414,18 @@ $('#leave-desktop').onclick = () => desktop(false);
 const previewPig = $('#preview-pig');
 if (previewPig) previewPig.onclick = () => { desktop(true); toggleCard(true); };
 $('#close-card').onclick = () => toggleCard(false);
+if (native) $('#chat-input').addEventListener('pointerdown', () => bridge('chatFocus'));
+$('#pet-chat-back').onclick = () => {
+  setPetChat(false);
+  $('.pet-reading').focus({preventScroll:true});
+};
+$('#pet-chat-web').onclick = () => {
+  if (native) bridge('web', {view:'reading'});
+  else {
+    desktop(false);
+    view('reading');
+  }
+};
 $('#pet-full').onclick = () => { if (native) { bridge('web', {period}); return; } desktop(false); view('today'); };
 const demoUpdate = $('#demo-update');
 if (demoUpdate) demoUpdate.onclick = () => {
@@ -1114,6 +1435,34 @@ if (demoUpdate) demoUpdate.onclick = () => {
 };
 $('#reset-pet').onclick = resetPet;
 $('#pet-reset').onclick = resetPet;
+let cardDrag = null;
+const resizeHandle = $('#pet-card-resize');
+resizeHandle.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  cardDrag = {id: e.pointerId, y: e.clientY, height: $('#pet-card').getBoundingClientRect().height};
+  resizeHandle.setPointerCapture(e.pointerId);
+  if (native) bridge('cardResizeStart');
+});
+resizeHandle.addEventListener('pointermove', e => {
+  if (!cardDrag || cardDrag.id !== e.pointerId) return;
+  if (native) bridge('cardResizeMove');
+  else setPetCardHeight(cardDrag.height + cardDrag.y - e.clientY);
+});
+function finishCardDrag(e) {
+  if (!cardDrag || cardDrag.id !== e.pointerId) return;
+  cardDrag = null;
+  if (native) bridge('cardResizeEnd');
+  else savePreferences();
+}
+resizeHandle.addEventListener('pointerup', finishCardDrag);
+resizeHandle.addEventListener('pointercancel', finishCardDrag);
+resizeHandle.addEventListener('lostpointercapture', finishCardDrag);
+resizeHandle.addEventListener('keydown', e => {
+  if (!['ArrowUp', 'ArrowDown'].includes(e.key)) return;
+  e.preventDefault();
+  setPetCardHeight($('#pet-card').getBoundingClientRect().height + (e.key === 'ArrowUp' ? 32 : -32), true);
+});
 let drag = null;
 const pig = $('#floating-pig');
 pig.addEventListener('pointerdown', (e) => {
@@ -1154,6 +1503,16 @@ pig.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCard($('#pet-card').hidden); }
 });
 window.addEventListener('resize', clampPet);
+// The mobile keyboard shrinks the visual viewport on Safari.
+if (!native && window.visualViewport) {
+  const visualViewport = window.visualViewport;
+  const updateMobileViewport = () => {
+    document.documentElement.style.setProperty('--feifei-visible-height', Math.round(visualViewport.height) + 'px');
+    document.body.classList.toggle('mobile-keyboard', window.innerHeight - visualViewport.height > 120);
+  };
+  visualViewport.addEventListener('resize', updateMobileViewport);
+  updateMobileViewport();
+}
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   if ($('#detail-dialog').open) return;
@@ -1227,6 +1586,70 @@ function sectorFeed(item) {
   if (!match || match[2] !== item.code) return null;
   return {id: item.id, name: item.name, channel: match[1], code: item.code};
 }
+
+let nextMarketCloseCheck = 0;
+const closingSectors = new Map();
+let attemptedHistoricalClose;
+async function refreshMarketClose() {
+  const card = $('#market-close');
+  if (!card || native || location.protocol === 'file:' || Date.now() < nextMarketCloseCheck) return;
+  nextMarketCloseCheck = Date.now() + 5 * 60_000;
+  try {
+    const response = await fetch('/api/market-close', {signal: AbortSignal.timeout(9000)});
+    if (!response.ok) return;
+    const {date, breadth} = await response.json();
+    if (!date) return;
+    card.hidden = false;
+    $('#market-close-title').textContent = `${date} A 股收盘`;
+    const explain = $('#market-close-explain');
+    explain.hidden = !breadth;
+    explain.onclick = () => {
+      openChat();
+      if (!window.FEIFEI_CHAT?.explainClose(date)) toast('肥肥还在回答上一条消息，请稍后再试。');
+    };
+    $('#market-close-breadth').textContent = breadth
+      ? `上涨 ${breadth.up.toLocaleString()} 家 · 下跌 ${breadth.down.toLocaleString()} 家 · 平盘 ${breadth.flat.toLocaleString()} 家（有成交的 A 股 · Tushare）`
+      : '涨跌家数暂未取得。';
+    const sectorLine = $('#market-close-sectors');
+    if (card.dataset.date !== date) {
+      card.dataset.date = date;
+      sectorLine.textContent = '主题板块的同日收盘行情正在读取。';
+    }
+    const historical = sessionLabel(date + ' 15:00') === '历史快照';
+    const fetchSnapshots = !historical || attemptedHistoricalClose !== date;
+    if (historical) attemptedHistoricalClose = date;
+    const isClose = quote => quote?.asOf.slice(0, 10) === date && quote.asOf.slice(11, 16) >= '15:00';
+    const records = await Promise.all(sectors.map(async item => {
+      if (isClose(item)) return item;
+      const saved = closingSectors.get(item.id);
+      if (isClose(saved)) return saved;
+      const feed = sectorFeed(item);
+      if (!feed || !fetchSnapshots) return null;
+      try {
+        const snap = await fetch(`/api/snap?channel=${feed.channel}&code=${feed.code}`, {signal: AbortSignal.timeout(8000)});
+        if (!snap.ok) return null;
+        const quote = parseSnap(await snap.text(), feed.name, feed.channel, feed.code);
+        if (isClose(quote)) {
+          const record = {...quote, label: item.label};
+          closingSectors.set(item.id, record);
+          return record;
+        }
+      } catch {}
+      return null;
+    }));
+    const ranked = records.filter(Boolean).sort((a, b) => b.changePercent - a.changePercent);
+    sectorLine.textContent = ranked.length
+      ? '主题板块（交易所快照） · ' + ranked.map(quote => `${quote.label} ${Number(quote.changePercent) > 0 ? '+' : ''}${Number(quote.changePercent).toFixed(2)}%`).join(' · ') +
+        (ranked.length < sectors.length ? `（${sectors.length - ranked.length} 项待更新）` : '')
+      : '暂未取得主题板块的同日收盘行情。';
+  } catch {
+    if (card.hidden) return;
+    $('#market-close-explain').hidden = true;
+    $('#market-close-breadth').textContent = '收盘数据暂不可用。';
+    $('#market-close-sectors').textContent = '';
+  }
+}
+
 function wantedFeeds() {
   const rows = INDEX_FEED.map((item) => ({...item, kind: 'index'}));
   sectors.filter((item) => prefs.sectors.includes(item.id)).forEach((item) => {
@@ -1307,6 +1730,7 @@ function finishLive() {
   renderPetMarket();
   applyMarketMood();
   paintLive();
+  if (!$('#view-today')?.hidden) void refreshMarketClose();
   if (!$('#pet-card').hidden) syncNative();
   if (liveWait) { liveWait(); liveWait = null; }
 }
@@ -1407,10 +1831,13 @@ loadSectors();
 applyPrefs();
 render();
 const entryView = new URLSearchParams(location.search).get('view');
-if (['history', 'settings', 'reading', 'learning'].includes(entryView) && !petMode) view(entryView);
+if (['history', 'settings', 'reading', 'learning', 'forum','graph'].includes(entryView) && !petMode) view(entryView);
 if (entryView === 'history' && !petMode) {
   const day = new URLSearchParams(location.search).get('date');
-  if (/^\d{4}-\d{2}-\d{2}$/.test(day || '')) showArchive(day);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(day || '')) {
+    if (archivedIssues().some(row => row.date === day)) showArchive(day);
+    else pendingArchiveDay = day;
+  }
 }
 if (entryView === 'learning' && !petMode) {
   const lessonId = new URLSearchParams(location.search).get('lesson');

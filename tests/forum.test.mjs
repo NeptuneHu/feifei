@@ -1,0 +1,124 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createAuthHandler} from '../scripts/auth-server.mjs';
+import {createLocalForum} from '../scripts/forum-local.mjs';
+import {handleDevRequest} from '../scripts/dev-server.mjs';
+import {DatabaseSync} from 'node:sqlite';
+const origin='http://127.0.0.1:8765';
+const makeReq=(path,body,cookie='',headers={})=>new Request(origin+path,{method:body==null?'GET':'POST',headers:{'content-type':'application/json',...(cookie?{cookie}:{}),...headers},...(body==null?{}:{body:JSON.stringify(body)})});
+const cookieOf=r=>r.headers.get('set-cookie')?.split(';')[0]||'';
+
+test('管理账号可以保留或下架被举报的帖子，普通用户无权访问队列',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'feifei-forum-review-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const auth=createAuthHandler({storePath:join(dir,'auth.json')});
+  const register=async username=>{
+    const response=await auth(makeReq('/api/auth/register',{username,password:'classroom-test-password'}));
+    assert.equal(response.status,201);
+    return {id:(await response.json()).user.id,cookie:cookieOf(response)};
+  };
+  const moderator=await register('论坛管理员'),writer=await register('普通作者'),reporter=await register('举报用户');
+  const storePath=join(dir,'forum.sqlite3');
+  const forum=createLocalForum({storePath,authHandler:auth,moderatorIds:moderator.id});t.after(()=>forum.close());
+  const call=(action,body={},actor)=>forum.handle(makeReq('/api/forum/'+action,{...body,accountId:actor?.id},actor?.cookie));
+  const sample={title:'测试被举报的内容',body:'这是一条用于测试人工处理流程的财经观察。',category:'knowledge'};
+  const created=await call('create',sample,writer);
+  assert.equal(created.status,201);
+  const {id:postId}=await created.json();
+  assert.equal((await call('report',{postId,reason:'misleading'},reporter)).status,200);
+  assert.equal((await call('reports',{},reporter)).status,403);
+  assert.equal((await call('review',{postId,resolution:'hidden'},writer)).status,403);
+  assert.equal((await (await call('feed',{},moderator)).json()).canModerate,true);
+  const queue=(await (await call('reports',{},moderator)).json()).reports;
+  assert.deepEqual(queue[0].reasons,['misleading']);
+  assert.equal((await call('review',{postId,resolution:'kept'},moderator)).status,200);
+  assert.equal((await call('detail',{postId})).status,200);
+  assert.equal((await call('report',{postId,reason:'spam'},moderator)).status,200);
+  assert.equal((await call('review',{postId,resolution:'hidden'},moderator)).status,200);
+  assert.equal((await call('detail',{postId})).status,404);
+  assert.equal((await call('review',{postId,resolution:'hidden'},moderator)).status,409);
+  const reviewed=(await (await call('reports',{state:'reviewed'},moderator)).json()).reports;
+  assert.deepEqual(reviewed.map(report=>report.resolution).sort(),['hidden','kept']);
+  assert.equal((await (await call('reports',{},moderator)).json()).reports.length,0);
+});
+
+test('本地真实两账户论坛闭环、权限隔离及 SQLite 重开持久化',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'feifei-forum-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const auth=createAuthHandler({storePath:join(dir,'auth.json')});const storePath=join(dir,'forum.sqlite3');
+  let forum=createLocalForum({storePath,authHandler:auth});t.after(()=>forum.close());
+  const register=async username=>{const r=await auth(makeReq('/api/auth/register',{username,password:'classroom-test-password'}));assert.equal(r.status,201);return {id:(await r.json()).user.id,cookie:cookieOf(r)}};
+  const a=await register('甲养猪员'),b=await register('乙养猪员');
+  const call=(action,body={},actor=null,extra={})=>forum.handle(makeReq('/api/forum/'+action,{...body,...(actor?{accountId:actor.id}:{})},actor?.cookie,extra));
+  const post={title:'今天观察指数变化',body:'我发现指数上涨不等于全部股票上涨，想知道权重的影响。',category:'knowledge'};
+  assert.equal((await call('create',post)).status,401);
+  assert.equal((await call('create',{...post,title:'a'},a)).status,400);
+  assert.equal((await call('create',post,a,{origin:'https://other.invalid'})).status,403);
+  let r=await call('create',post,a);assert.equal(r.status,201);const postId=(await r.json()).id;
+  assert.equal((await call('edit',{...post,postId},b)).status,403);
+  assert.equal((await call('delete',{postId},b)).status,403);
+  assert.equal((await call('comment',{postId,body:'权重不同会影响指数。'},b)).status,201);
+  r=await call('detail',{postId},a);const first=await r.json();assert.equal(first.post.mine,true);assert.equal(first.comments[0].author.username,'乙养猪员');
+  const commentId=first.comments[0].id;
+  assert.equal((await call('delete-comment',{commentId},a)).status,403);
+  assert.equal((await call('reaction',{postId,kind:'like',active:true},b)).status,200);
+  assert.equal((await call('reaction',{postId,kind:'like',active:true},b)).status,200);
+  assert.equal((await call('reaction',{postId,kind:'favorite',active:true},b)).status,200);
+  r=await call('feed',{scope:'favorite'},b);const favorites=await r.json();assert.equal(favorites.posts.length,1);assert.equal(favorites.posts[0].likes,1);assert.equal(favorites.posts[0].favorite,true);
+  assert.equal((await(await call('feed',{scope:'mine'},b)).json()).posts.length,0);
+  assert.equal((await(await call('feed',{scope:'mine'},a)).json()).posts.length,1);
+  assert.equal((await(await call('feed',{category:'market'})).json()).posts.length,0);
+  assert.equal((await call('report',{postId,reason:'misleading'},b)).status,200);
+  assert.equal((await call('report',{postId,reason:'misleading'},b)).status,200);
+  // Authenticate, update completed courses and wardrobe, then refresh forum author profile.
+  await auth(makeReq('/api/auth/progress',{accountId:a.id,progress:{completed:['stock','index','etf','change','volume']}},a.cookie));
+  await auth(makeReq('/api/auth/appearance',{accountId:a.id,pet:'round'},a.cookie));
+  assert.equal((await(await call('feed',{},a)).json()).posts[0].author.appearance,'round');
+  assert.equal((await call('edit',{...post,title:'指数观察补充',postId},a)).status,200);
+  forum.close();forum=createLocalForum({storePath,authHandler:auth});
+  const restored=await(await call('detail',{postId},b)).json();assert.equal(restored.post.title,'指数观察补充');assert.equal(restored.post.liked,true);assert.equal(restored.post.author.coins,5);
+  assert.equal((await call('delete-comment',{commentId},b)).status,200);
+  assert.equal((await(await call('detail',{postId})).json()).comments.length,0);
+  assert.equal((await call('reaction',{postId,kind:'like',active:false},b)).status,200);
+  assert.equal((await(await call('detail',{postId})).json()).post.likes,0);
+  assert.equal((await call('delete',{postId},a)).status,200);
+  assert.equal((await call('detail',{postId})).status,404);
+  assert.equal((await(await call('feed')).json()).posts.length,0);
+  const sql=new DatabaseSync(storePath,{readOnly:true});t.after(()=>sql.close());
+  assert.equal(sql.prepare('SELECT count(*) n FROM forum_reports').get().n,1);
+  assert.equal(sql.prepare('SELECT count(*) n FROM accounts WHERE password_verifier IS NOT NULL').get().n,0);
+});
+test('论坛前端入口和静态资源一致，服务端返回的用户内容只以文本呈现',async()=>{
+  const page=await(await handleDevRequest(new Request(origin+'/app?view=forum'))).text();
+  assert.match(page,/data-view="forum"/);assert.match(page,/id="view-forum"/);assert.match(page,/forum.js/);
+  for(const f of ['forum.js','forum.css']){
+    assert.equal(await readFile(new URL('../'+f,import.meta.url),'utf8'),await readFile(new URL('../public/'+f,import.meta.url),'utf8'));
+    assert.equal((await handleDevRequest(new Request(origin+'/'+f))).status,200);
+  }
+  assert.doesNotMatch(await readFile(new URL('../forum.js',import.meta.url),'utf8'),/\.innerHTML\s*=/);
+});
+
+test('简报讨论绑定实际已发布期次，普通论坛与不同日期讨论隔离',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'feifei-brief-forum-test-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const auth=createAuthHandler({storePath:join(dir,'auth.json')});
+  const forum=createLocalForum({storePath:join(dir,'forum.sqlite3'),authHandler:auth});t.after(()=>forum.close());
+  const register=await auth(makeReq('/api/auth/register',{username:'简报观察员',password:'classroom-test-password'}));
+  const actor=(await register.json()).user,cookie=cookieOf(register);
+  const call=(action,body={},authenticated=true)=>forum.handle(makeReq('/api/forum/'+action,{...body,...(authenticated?{accountId:actor.id}:{})},authenticated?cookie:''));
+  const archive=JSON.parse(await readFile(new URL('../public/data/archive.json',import.meta.url),'utf8'));
+  const [day,other]=archive.filter(x=>x.status==='published').map(x=>x.date);
+  const content={title:'分享今日简报观察',body:'这期简报中的数据和值得进一步研究的内容。',category:'market'};
+  const r=await call('create',{...content,briefDate:day});assert.equal(r.status,201);const postId=(await r.json()).id;
+  assert.equal((await call('create',{...content,briefDate:other})).status,201);
+  assert.equal((await call('create',content)).status,201);
+  assert.equal((await call('create',{...content,briefDate:'2099-01-01'})).status,404);
+  assert.equal((await call('feed',{briefDate:'2099-01-01'},false)).status,404);
+  assert.equal((await(await call('feed',{briefDate:day},false)).json()).posts.length,1);
+  assert.equal((await(await call('feed',{briefDate:other},false)).json()).posts[0].briefDate,other);
+  assert.equal((await(await call('feed',{},false)).json()).posts.length,3);
+  assert.equal((await call('comment',{postId,body:'同意，还需要核对原始数据。'})).status,201);
+  const detail=await(await call('detail',{postId},false)).json();assert.equal(detail.post.briefDate,day);assert.equal(detail.comments.length,1);
+  await call('edit',{...content,postId,briefDate:other});
+  assert.equal((await(await call('detail',{postId},false)).json()).post.briefDate,day);
+});

@@ -58,6 +58,10 @@ export async function currentAccount(request,db,now=Date.now()){
   return stmt(db,`SELECT a.id,a.username FROM sessions s JOIN accounts a ON s.account_id=a.id
      WHERE s.token_digest=? AND s.expires_at>? AND a.disabled_at IS NULL`,await digest(t),now).first();
 }
+async function appearance(db,id){
+  const row=await stmt(db,'SELECT selected_pet FROM learning_state WHERE account_id=?',id).first();
+  return core.petStyles.some(p=>p.id===row?.selected_pet)?row.selected_pet:'small';
+}
 async function progress(db,id){
   const rows=(await stmt(db,'SELECT lesson_id FROM lesson_progress WHERE account_id=? ORDER BY completed_at,lesson_id',id).all()).results||[];
   const state=await stmt(db,'SELECT last_lesson_id FROM learning_state WHERE account_id=?',id).first();
@@ -80,18 +84,25 @@ export async function handleCloudAuth(request,env,now=Date.now()){
   if(!db||!pepper)return fail('账户服务尚未配置。',503);
   if(!sameOrigin(request))return fail('请求来源不正确。',403);
   const action=new URL(request.url).pathname.slice('/api/auth/'.length);
-  if(!['session','register','login','logout','progress'].includes(action))return fail('账户接口不存在。',404);
+  if(!['session','register','login','logout','progress','appearance'].includes(action))return fail('账户接口不存在。',404);
   if(request.method!==(action==='session'?'GET':'POST'))return fail('请求方式不正确。',405);
   let body={};
   if(request.method==='POST')try{body=await readJson(request);}catch(e){return fail(e.message==='size'?'请求内容过长。':'需要有效 JSON 请求。',e.message==='size'?413:400);}
   try{
     if(action==='session'){
       const user=await currentAccount(request,db,now);
-      return json({ok:true,user,progress:user?await progress(db,user.id):null});
+      return json({ok:true,user,progress:user?await progress(db,user.id):null,...(user?{appearance:await appearance(db,user.id)}:{})});
     }
     if(action==='logout'){
       const t=token(request);if(t)await stmt(db,'DELETE FROM sessions WHERE token_digest=?',await digest(t)).run();
       return json({ok:true,user:null,progress:null},200,{'set-cookie':cookie('',0)});
+    }
+    if(action==='appearance'){
+      const user=await currentAccount(request,db,now);if(!user)return fail('请先登录。',401);
+      if(body.accountId!==user.id)return fail('当前会话已切换，请重新登录。',409);
+      if(!core.canChoosePet(await progress(db,user.id),body.pet))return fail('该小猪尚未解锁。',403);
+      await stmt(db,'INSERT INTO learning_state(account_id,selected_pet,updated_at) VALUES (?,?,?) ON CONFLICT(account_id) DO UPDATE SET selected_pet=excluded.selected_pet,updated_at=excluded.updated_at',user.id,body.pet,now).run();
+      return json({ok:true,appearance:body.pet});
     }
     if(action==='progress'){
       const user=await currentAccount(request,db,now);if(!user)return fail('请先登录。',401);
@@ -112,14 +123,14 @@ export async function handleCloudAuth(request,env,now=Date.now()){
       const created=await sessionStatements(db,request,id,now);
       try{await db.batch([stmt(db,'INSERT INTO accounts(id,username,username_key,password_verifier,created_at) VALUES (?,?,?,?,?)',id,name.name,name.key,`v1:${hex(salt)}:${hash}`,now),...progressStatements(db,id,body.initialProgress,now),...created.queries]);}
       catch{if(await stmt(db,'SELECT id FROM accounts WHERE username_key=?',name.key).first())return fail('该用户名已被使用。',409);throw new Error('register');}
-      return json({ok:true,user:{id,username:name.name},progress:await progress(db,id)},201,{'set-cookie':cookie(created.t)});
+      return json({ok:true,user:{id,username:name.name},progress:await progress(db,id),appearance:await appearance(db,id)},201,{'set-cookie':cookie(created.t)});
     }
     const matched=/^v1:([a-f0-9]{32}):([a-f0-9]{64})$/.exec(existing?.password_verifier||'');
     const expected=matched?unhex(matched[2]):new Uint8Array(32);
     const actual=unhex(await verifier(password,matched?unhex(matched[1]):new Uint8Array(16),pepper));
     if(!same(actual,expected)||!existing||!matched||existing.disabled_at!==null)return fail('用户名或密码不正确。',401);
     const created=await sessionStatements(db,request,existing.id,now);await db.batch(created.queries);
-    return json({ok:true,user:{id:existing.id,username:existing.username},progress:await progress(db,existing.id)},200,{'set-cookie':cookie(created.t)});
+    return json({ok:true,user:{id:existing.id,username:existing.username},progress:await progress(db,existing.id),appearance:await appearance(db,existing.id)},200,{'set-cookie':cookie(created.t)});
   }catch{return fail('账户服务暂时不可用，请稍后重试。',503);}
 }
 export async function reserveAI(request,env,now=Date.now()){

@@ -1,0 +1,37 @@
+.graph-view{max-width:1200px;margin:auto;color:#553746}.graph-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:16px;background:linear-gradient(120deg,#fff0f5,#fffcf5);border:1px solid #eed6e0;border-radius:20px;padding:20px}.graph-header h1{font-size:27px;margin:5px 0 8px;color:#8d4864}.graph-header p{font-size:13px;line-height:1.55;color:#906c79;margin:0}.graph-count{font-size:12px;border-radius:30px;background:white;color:#a9406a;border:1px solid #eac8d6;padding:8px 12px;white-space:nowrap}
+.graph-layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(260px,1fr);gap:15px}.graph-card{min-width:0;background:white;border:1px solid #eedce4;border-radius:16px;padding:15px}.graph-toolbar,.graph-actions,.graph-relation-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}.graph-search-row{display:grid;grid-template-columns:1fr 145px;gap:7px;margin:12px 0}.graph-search-row input,.graph-search-row select{width:100%;border:1px solid #dfc7d3;border-radius:8px;background:#fff9fc;color:#593c4a;padding:9px;font:inherit;font-size:13px}
+.graph-button,.graph-result,.graph-relation-link,.graph-news-link{border:1px solid #eed8e1;border-radius:9px;background:#fff6f9;color:#a9406a;padding:7px 10px;cursor:pointer;font-size:12px}.graph-button[aria-pressed=true],.graph-result.selected{background:#f3d8e5;border-color:#c77d9d;font-weight:700}
+.graph-svg-wrap{overflow-x:auto;background:#fffcfd;border:1px solid #f1e2e8;border-radius:12px;margin-top:12px}.graph-svg{display:block;width:100%;min-width:480px;height:auto;aspect-ratio:920/510}.graph-svg-node{cursor:pointer;outline:none}.graph-svg-node:hover rect,.graph-svg-node:focus rect{stroke-width:3}
+.graph-results{display:flex;gap:6px;flex-wrap:wrap;max-height:122px;overflow:auto;margin:8px 0}.graph-result{border-left:3px solid var(--node-color,#b74c77)}.graph-muted{font-size:12px;color:#a08390;line-height:1.6}.graph-kicker{font-size:12px;color:#be7694;margin:0}.graph-detail-title{font-size:24px;margin:7px 0;color:#65394c}.graph-description{font-size:13px;line-height:1.7;color:#755763}.graph-subhead{font-size:15px;color:#87556b;margin:18px 0 8px}.graph-relations{max-height:330px;overflow-y:auto;padding-right:4px}.graph-relation{border-bottom:1px solid #f2e1e8;padding:8px 0}.graph-relation p{font-size:12px;color:#836575;line-height:1.55;margin:5px 0}.graph-badge{font-size:10px;color:#977081}.graph-news{display:grid;gap:3px}.graph-news-link{text-align:left;white-space:normal;line-height:1.5;margin-top:5px}.graph-news small{margin-bottom:5px}.graph-article-link{border:1px solid #e7c9d7;background:#fff2f8;color:#9d4d70;border-radius:9px;padding:5px 8px;margin:5px 5px 0 0;font-size:11px;cursor:pointer}.graph-legend{display:flex;flex-wrap:wrap;gap:8px;color:#957181;font-size:11px;margin:6px 0}.graph-legend span:before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--c);margin-right:4px}
+@media(max-width:950px){.graph-layout{grid-template-columns:1fr}.graph-header{flex-direction:column}.graph-svg{min-width:500px}.graph-relations{max-height:280px}}
+
+/* One large, interactive canvas; details below rather than competing with it. */
+.graph-view{max-width:1560px}.graph-layout{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.graph-svg-wrap{overflow:hidden;background:radial-gradient(circle,#e9d5df 1px,transparent 1px) 0 0/18px 18px,#fffcfd;cursor:grab}
+.graph-svg{width:100%;min-width:0;aspect-ratio:1500/820;touch-action:none;user-select:none;-webkit-user-select:none}
+.graph-svg:active{cursor:grabbing}.graph-svg-node{cursor:pointer}.graph-zoom-label{font-size:12px;min-width:46px;text-align:center;color:#9a5e78;font-variant-numeric:tabular-nums}
+.graph-toolbar #graph-zoom-in,.graph-toolbar #graph-zoom-out{font-size:18px;line-height:1;min-width:34px}.graph-button:disabled{opacity:.45;cursor:not-allowed}
+.graph-relations{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px 16px;max-height:none}
+.graph-search-row{grid-template-columns:minmax(0,1fr) 145px}.graph-results{max-height:94px}.graph-header .graph-actions{justify-content:flex-end}
+@media(max-width:620px){.graph-svg{min-width:0;aspect-ratio:1500/1100}.graph-search-row{grid-template-columns:1fr}.graph-header .graph-actions{justify-content:flex-start}}
+
+/* A clean paper-like mind map, with colored trunks and fine memory-cue branches. */
+.graph-svg-wrap{background:#fff;border-color:#e8dfe4;border-radius:10px;margin-top:10px}
+.graph-svg{aspect-ratio:1800/1240;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.graph-svg-node:hover .graph-lesson-pill,.graph-svg-node:focus .graph-lesson-pill{stroke-width:3;filter:drop-shadow(0 1px 3px #b74c7729)}
+.graph-results[hidden]{display:none!important}
+.graph-legend{margin:8px 0 0}
+.graph-legend span:last-child:before{display:none}
+.graph-card:has(.graph-svg){padding:13px}
+@media(max-width:620px){.graph-svg{aspect-ratio:1800/1500;min-height:340px}}
+.graph-map-footer{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px}
+.graph-map-footer p{margin:0}.graph-map-footer button{flex-shrink:0}
+.graph-card.graph-expanded{position:fixed;inset:10px;z-index:150;border-radius:14px;box-shadow:0 0 0 20px #f4edf1;display:flex;flex-direction:column;gap:4px;padding:12px;overflow:hidden}
+.graph-expanded .graph-search-row{margin:4px 0;flex-shrink:0}
+.graph-expanded .graph-results{flex-shrink:0;max-height:65px}
+.graph-expanded .graph-legend{margin:0}
+.graph-expanded .graph-svg-wrap{flex:1;min-height:0;margin-top:3px}
+.graph-expanded .graph-svg{height:100%;width:100%;min-height:0;aspect-ratio:auto}
+.graph-expanded .graph-map-footer{margin-top:1px;flex-shrink:0}
+body:has(.graph-expanded){overflow:hidden}
+@media(max-width:620px){.graph-card.graph-expanded{inset:4px;padding:7px}.graph-map-footer{flex-wrap:wrap}.graph-expanded .graph-toolbar{gap:4px}.graph-expanded .graph-legend{display:none}.graph-expanded .graph-map-footer p{font-size:10px}}

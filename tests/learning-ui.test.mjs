@@ -47,9 +47,18 @@ function mount({stored = new Map(), reduced = true} = {}) {
   const v=vm.createContext(context);
   for (const source of [data,core,ui]) vm.runInContext(source,v);
   context.FEIFEI_LEARN.activate();
-  return {els,stored,events,synced,learn:context.FEIFEI_LEARN,changeAccount:(user,progress)=>context.dispatchEvent({type:'feifei:auth-change',detail:{user,progress}}),flush:()=>{for(const [id,fn] of [...timers]){timers.delete(id);fn();}}};
+  return {els,stored,events,synced,lessons:context.FEIFEI_LEARNING_DATA.lessons,learn:context.FEIFEI_LEARN,changeAccount:(user,progress)=>context.dispatchEvent({type:'feifei:auth-change',detail:{user,progress}}),flush:()=>{for(const [id,fn] of [...timers]){timers.delete(id);fn();}}};
 }
 
+function completeQuiz(inst,id,start=0) {
+  const {els,lessons}=inst;
+  const questions=lessons.find(x=>x.id===id).questions;
+  for(let i=start;i<questions.length;i++){
+    els['learn-quiz-options'].children[questions[i].correct].fire('click');
+    els['learn-submit'].fire('click');
+    if(i<questions.length-1)els['learn-submit'].fire('click');
+  }
+}
 test('课程地图、答错重试、首次奖励、复习与浏览器进度保存完整运行', () => {
   const inst=mount(); const {els,learn}=inst;
   assert.equal(els['learn-chapters'].children.length,5);
@@ -63,6 +72,10 @@ test('课程地图、答错重试、首次奖励、复习与浏览器进度保�
   assert.equal(els['learn-coins'].textContent,'0');
   els['learn-quiz-options'].children[1].fire('click');
   els['learn-submit'].fire('click');
+  assert.equal(learn.getGrowth().coins,0);
+  assert.match(els['learn-feedback'].text,/下一题/);
+  els['learn-submit'].fire('click');
+  completeQuiz(inst,'stock',1);
   assert.match(els['learn-feedback'].text,/吃掉了 1 枚/);
   assert.equal(els['learn-coins'].textContent,'1');
   assert.equal(els['learn-progress'].value,1);
@@ -70,7 +83,7 @@ test('课程地图、答错重试、首次奖励、复习与浏览器进度保�
   els['learn-submit'].fire('click');
   assert.equal(learn.getGrowth().coins,1);
   learn.openLesson('stock');
-  els['learn-quiz-options'].children[1].fire('click');els['learn-submit'].fire('click');
+  completeQuiz(inst,'stock');
   assert.match(els['learn-feedback'].text,/不重复发放/);
   assert.equal(learn.getGrowth().coins,1);
   const restored=mount({stored:inst.stored});
@@ -80,15 +93,15 @@ test('课程地图、答错重试、首次奖励、复习与浏览器进度保�
 
 test('金币飞行动效在普通模式触发，结束后更新体型并发出学习进度事件', () => {
   const inst=mount({reduced:false});const {els,learn,events}=inst;
-  learn.openLesson('stock');els['learn-quiz-options'].children[1].fire('click');els['learn-submit'].fire('click');
+  learn.openLesson('stock');completeQuiz(inst,'stock');
   assert.equal(els['learn-flight-coin'].hidden,false);
   assert.ok(els['learn-flight-coin'].classList.contains('flying'));
   assert.ok(els['learn-pig-stage'].classList.contains('is-feeding'));
-  assert.equal(els['learn-count-text'].textContent,'0 / 15');
+  assert.equal(els['learn-count-text'].textContent,'0 / 30');
   assert.equal(learn.getGrowth().coins,1);
   inst.flush();
   assert.equal(els['learn-flight-coin'].hidden,true);
-  assert.equal(els['learn-count-text'].textContent,'1 / 15');
+  assert.equal(els['learn-count-text'].textContent,'1 / 30');
   assert.ok(events.some(event=>event.type==='feifei:learning-progress'&&event.detail.coins===1));
   els['learn-ask'].fire('click');
   assert.match(events.at(-1).detail.question,/股票/);
@@ -96,11 +109,11 @@ test('金币飞行动效在普通模式触发，结束后更新体型并发出�
 
 test('游客、甲账户、乙账户的学习进度分开保存，退出恢复原游客进度', () => {
   const inst=mount();const {els,learn,synced}=inst;
-  learn.openLesson('stock');els['learn-quiz-options'].children[1].fire('click');els['learn-submit'].fire('click');
+  learn.openLesson('stock');completeQuiz(inst,'stock');
   assert.equal(learn.getGrowth().coins,1);
   inst.changeAccount({id:'account-a',username:'甲'},{completed:['pmi','cpi']});
   assert.equal(els['learn-coins'].textContent,'2');
-  learn.openLesson('index');els['learn-quiz-options'].children[0].fire('click');els['learn-submit'].fire('click');
+  learn.openLesson('index');completeQuiz(inst,'index');
   assert.equal(learn.getGrowth().coins,3);
   assert.ok(synced.at(-1).completed.includes('index'));
   inst.changeAccount({id:'account-b',username:'乙'},{completed:[]});
@@ -113,7 +126,7 @@ test('游客、甲账户、乙账户的学习进度分开保存，退出恢复�
 
 test('拖动成长预览只改变展示体型，不改变实际金币、课程状态及保存记录', () => {
   const inst=mount();const {els,learn,stored}=inst;
-  learn.openLesson('stock');els['learn-quiz-options'].children[1].fire('click');els['learn-submit'].fire('click');
+  learn.openLesson('stock');completeQuiz(inst,'stock');
   const saved=stored.get('feifei-learning-v1');
   assert.match(els['learn-growth-pig'].src,/growth-small\.png/);
   els['learn-preview-range'].value='5';els['learn-preview-range'].fire('input');
@@ -122,11 +135,32 @@ test('拖动成长预览只改变展示体型，不改变实际金币、课程�
   assert.match(els['learn-growth-pig'].alt,/大肥猪.*预览/);
   assert.match(els['learn-growth-pig'].src,/growth-large\.png/);
   assert.equal(els['learn-stage-name'].textContent,'小小猪');
-  assert.equal(els['learn-count-text'].textContent,'1 / 15');
+  assert.equal(els['learn-count-text'].textContent,'1 / 30');
   assert.equal(learn.getGrowth().coins,1);
   assert.equal(stored.get('feifei-learning-v1'),saved);
   els['learn-preview-reset'].fire('click');
   assert.equal(els['learn-growth-pig'].alt,'小小猪');
   assert.match(els['learn-growth-pig'].src,/growth-small\.png/);
   assert.equal(els['learn-preview-range'].value,'1');
+});
+
+test('衣柜锁定阶段不可选择，已解锁形象可切换且刷新后保留',()=>{
+  const first=mount();
+  assert.equal(first.learn.getSelectedPet(),'small');
+  assert.equal(first.learn.selectPet('large'),false);
+  const progress={completed:['stock','index','etf','change','volume','candle']};
+  first.changeAccount({id:'wardrobe-user'},progress);
+  assert.equal(first.learn.selectPet('large'),false);
+  assert.equal(first.learn.selectPet('small'),true);
+  const state=first.learn.getState();
+  assert.ok(state.completed.length>=5);
+  {
+    assert.equal(first.learn.selectPet('round'),true);
+    assert.equal(first.learn.getSelectedPet(),'round');
+    const second=mount({stored:first.stored});
+    second.changeAccount({id:'wardrobe-user'},progress);
+    assert.equal(second.learn.getSelectedPet(),'round');
+    second.changeAccount(null,null);
+    assert.equal(second.learn.getSelectedPet(),'small');
+  }
 });

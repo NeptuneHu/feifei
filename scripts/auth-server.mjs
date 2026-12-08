@@ -41,7 +41,7 @@ function sessionCookie(token, request, age = SESSION_TTL / 1000) {
   const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
   return `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${age}${secure}`;
 }
-function profile(user) { return {user:{id:user.id,username:user.username},progress:core.normalizeState(user.progress)}; }
+function profile(user) { return {user:{id:user.id,username:user.username},progress:core.normalizeState(user.progress),appearance:core.canChoosePet(user.progress,user.appearance)?user.appearance:'small'}; }
 
 export function createAuthHandler({storePath = STORE, now = () => Date.now()} = {}) {
   let queue = Promise.resolve();
@@ -95,7 +95,7 @@ export function createAuthHandler({storePath = STORE, now = () => Date.now()} = 
     const action=url.pathname.slice('/api/auth/'.length);
     if (!['127.0.0.1','localhost'].includes(url.hostname)) return failure('本地账户服务仅允许本机访问。',403);
     if (url.search || request.headers.get('sec-fetch-site')==='cross-site' || (request.headers.get('origin') && request.headers.get('origin')!==url.origin)) return failure('请求来源不正确。',403);
-    if (!['session','register','login','logout','progress'].includes(action)) return failure('账户接口不存在。',404);
+    if (!['session','register','login','logout','progress','appearance'].includes(action)) return failure('账户接口不存在。',404);
     if (request.method!==(action==='session'?'GET':'POST')) return failure('请求方式不正确。',405);
     let body={};
     if (request.method==='POST') {
@@ -116,6 +116,14 @@ export function createAuthHandler({storePath = STORE, now = () => Date.now()} = 
         const store=await readStore(), token=cookieValue(request);
         if (token) {store.sessions=store.sessions.filter(item=>item.hash!==tokenHash(token)); await writeStore(store);}
         return json({ok:true,user:null,progress:null},200,sessionCookie('',request,0));
+      });
+      if (action==='appearance') return await lock(async()=>{
+        const store=await readStore(),user=currentUser(request,store);
+        if (!user) return failure('请先登录。',401);
+        if (body.accountId!==user.id) return failure('当前会话已切换。',409);
+        if (!core.canChoosePet(user.progress,body.pet)) return failure('该小猪尚未解锁。',403);
+        user.appearance=body.pet;await writeStore(store);
+        return json({ok:true,appearance:body.pet});
       });
       if (action==='progress') return await lock(async()=>{
         const store=await readStore(), user=currentUser(request,store);
