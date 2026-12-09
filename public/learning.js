@@ -49,14 +49,14 @@
       const card = node('button', 'wardrobe-pet'+(pet.id===selectedPet?' selected':''));
       card.type = 'button'; card.disabled = !unlocked; card.dataset.pet = pet.id;
       card.setAttribute('aria-pressed', String(pet.id===selectedPet));
-      const image = node('img'); image.src = 'assets/pig/growth-'+pet.id+'.png'; image.alt = '';
+      const image = node('img'); image.src = 'assets/pig/'+pet.image; image.alt = '';
       card.append(image,node('strong',null,pet.name),node('small',null,!unlocked ? pet.min+' 金币解锁' : pet.id===selectedPet?'当前使用':'点击换装'));
       card.addEventListener('click',()=>setAppearance(pet.id));
       return card;
     });
     list.replaceChildren(...rows);
     const label = $('learn-wardrobe-current');
-    if (label) label.textContent = core.petStyles.find(p=>p.id===selectedPet)?.name || '小小猪';
+    if (label) label.textContent = core.petById.get(selectedPet)?.name || '小小猪';
     const preview = $('learn-wardrobe-moods');
     if (preview) {
       preview.replaceChildren(...['good','bad','uncertain'].map((m,i)=>{

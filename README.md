@@ -127,7 +127,7 @@ node --env-file-if-exists=.env scripts/dev-server.mjs
 
 ## V3 第一项 肥肥衣柜
 
-进入「养肥肥」可以选择已经解锁的小猪（0/5/10 枚金币），并查看它的三种行情表情。选择立即改变网页桌宠预览；登录用户的选择会通过账户 API 保存。云端上线前须应用迁移 0003_wardrobe.sql。
+进入「养肥肥」可选择已解锁的成长形态和主题装扮。花环猪免费，橘子猪完成 5 节课解锁，狮子猪完成 10 节课解锁。主题装扮使用同一张立绘并保留市场状态文字。登录用户的选择会通过账户 API 保存；云端需应用迁移 0007_wardrobe_themes.sql。同步确认后，Mac 菜单栏的「肥肥衣柜」可切换已同步的形象，选择保存在本机。
 
 本机验证：启动 `FEIFEI_DAILY_ENABLED=0 node --env-file-if-exists=.env scripts/dev-server.mjs`，访问 `http://127.0.0.1:8765/app?view=learning`。运行 `zsh scripts/build-macos.sh --local` 后打开测试版 app，点击衣柜的「同步到 Mac 桌宠」并确认。测试版使用 feifei-finance-test URL scheme，正式部署版使用 feifei-finance。桌宠外观是本机偏好；云端账号的选择不会未经本机确认自动替换桌宠。
 

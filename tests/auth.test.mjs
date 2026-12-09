@@ -66,10 +66,12 @@ test('本地衣柜账号权限、解锁校验和重新读取账户持久化',asy
   assert.equal(registration.status,201);
   const {user,appearance}=await registration.json(),cookie=cookieOf(registration);
   assert.equal(appearance,'small');
+  assert.equal((await request(handler,'appearance',{accountId:user.id,pet:'flower'},cookie)).status,200);
+  assert.equal((await request(handler,'appearance',{accountId:user.id,pet:'orange'},cookie)).status,403);
   assert.equal((await request(handler,'appearance',{accountId:user.id,pet:'round'},cookie)).status,403);
   assert.equal((await request(handler,'progress',{accountId:user.id,progress:{completed:['stock','index','etf','change','volume'] }},cookie)).status,200);
-  assert.equal((await request(handler,'appearance',{accountId:user.id,pet:'round'},cookie)).status,200);
+  assert.equal((await request(handler,'appearance',{accountId:user.id,pet:'orange'},cookie)).status,200);
   const fresh=createAuthHandler({storePath:path});
-  assert.equal((await(await request(fresh,'session',{},cookie)).json()).appearance,'round');
+  assert.equal((await(await request(fresh,'session',{},cookie)).json()).appearance,'orange');
   assert.equal((await request(fresh,'appearance',{accountId:'another',pet:'large'},cookie)).status,409);
 });

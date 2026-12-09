@@ -75,6 +75,10 @@ test('本地真实两账户论坛闭环、权限隔离及 SQLite 重开持久化
   await auth(makeReq('/api/auth/progress',{accountId:a.id,progress:{completed:['stock','index','etf','change','volume']}},a.cookie));
   await auth(makeReq('/api/auth/appearance',{accountId:a.id,pet:'round'},a.cookie));
   assert.equal((await(await call('feed',{},a)).json()).posts[0].author.appearance,'round');
+  await auth(makeReq('/api/auth/appearance',{accountId:a.id,pet:'orange'},a.cookie));
+  const themeAuthor=(await(await call('feed',{},a)).json()).posts[0].author;
+  assert.equal(themeAuthor.appearance,'orange');
+  assert.equal(themeAuthor.stage,'圆滚滚猪');
   assert.equal((await call('edit',{...post,title:'指数观察补充',postId},a)).status,200);
   forum.close();forum=createLocalForum({storePath,authHandler:auth});
   const restored=await(await call('detail',{postId},b)).json();assert.equal(restored.post.title,'指数观察补充');assert.equal(restored.post.liked,true);assert.equal(restored.post.author.coins,5);

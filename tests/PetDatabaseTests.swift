@@ -31,6 +31,12 @@ struct PetDatabaseTests {
             require(db.learningNotes(note)?.count == 1, "save learning note")
             require(db.learningNotes(note)?.count == 1, "deduplicate learning note")
             require(db.learningNotes(["action":"edit", "id":noteId, "memo":"复习利率"])?.count == 1, "edit learning note")
+            var wardrobe = PetWardrobe(["id": "round"])
+            require(wardrobe.selected == "round", "old appearance retained")
+            require(!wardrobe.choose("lion"), "reject unsynced shape")
+            require(wardrobe.choose("lion", synced: true), "sync selected appearance")
+            require(wardrobe.choose("flower"), "free shape selectable on Mac")
+            require(db.saveSetting("appearance", value: wardrobe.saved), "save theme wardrobe")
         }
         do {
             let db = try PetDatabase(url: file)
@@ -40,6 +46,9 @@ struct PetDatabaseTests {
             require(db.issues().count == archive.count, "archive persisted")
             require(db.issues().first?["date"] as? String == archive.first?["date"] as? String, "archive ordered")
             require(db.removeSetting("position"), "reset")
+            var wardrobe = PetWardrobe(db.setting("appearance"))
+            require(wardrobe.selected == "flower", "theme restored after reopen")
+            require(wardrobe.choose("lion"), "synced shape retained after reopen")
             let note = db.learningNotes(["action":"list"])?.first
             require(note?["memo"] as? String == "复习利率", "note persisted after reopen")
             require((note?["content"] as? [String: Any])?["answer"] as? String == "资金的价格。", "note content persisted")

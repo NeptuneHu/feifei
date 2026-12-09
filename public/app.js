@@ -237,7 +237,7 @@ function setPetChat(open) {
   $('#pet-chat-back').hidden = !open;
   $('#pet-chat-web').hidden = !open;
 }
-function openChat(item) {
+function openChat(item, lesson) {
   if ($('#detail-dialog').open) $('#detail-dialog').close();
   if (native || isDesktop) {
     if ($('#pet-card').hidden) toggleCard(true);
@@ -250,7 +250,7 @@ function openChat(item) {
   } else {
     view('reading');
   }
-  if (item && !window.FEIFEI_CHAT?.selectNews(item)) toast('肥肥还在回答上一条消息，请稍后再试。');
+  if (item && !window.FEIFEI_CHAT?.selectNews(item, lesson)) toast('肥肥还在回答上一条消息，请稍后再试。');
 }
 function chatAboutFlash(index) {
   const item = visibleFlashItems()[index];
@@ -410,6 +410,46 @@ function visibleFlashItems() {
 }
 function flashHref(item) { return eastmoneyHref(item.url) || (item.archived && allowedUrl(item.url) ? item.url : ''); }
 function flashPublisher(item) { return item.archived ? (item.publisher || '往期资料') : '东方财富'; }
+
+function renderLearningLead() {
+  const core = window.FEIFEI_LEARNING_CORE;
+  const daily = brief?.editions.daily;
+  const candidates = [
+    ...visibleFlashItems().map(item => ({title:item.title || item.summary, summary:item.summary,
+      publisher:flashPublisher(item), published_at:shownTime(item.published_at), url:flashHref(item)})),
+    ...(daily?.digest || []).map(item => ({title:item.title, summary:item.excerpt,
+      publisher:'东方财富', published_at:item.publishedAt, url:item.url})),
+    ...(daily?.stories || []).map(item => ({title:item.title, summary:item.text,
+      publisher:item.publisher, published_at:shownTime(item.publishedAt), url:item.url}))
+  ];
+  const today = shanghaiToday();
+  const picked = core.pickStoryForLearning(candidates, today);
+  const story = picked?.story;
+  const lesson = picked?.lesson || core.byId.get('index');
+  const key = JSON.stringify([story, lesson.id, today]);
+  for (const card of $$('[data-learning-lead]')) {
+    if (card.dataset.leadKey === key) continue;
+    card.dataset.leadKey = key;
+    card.querySelector('[data-lead-title]').textContent = story?.title || lesson.title;
+    const concept = card.querySelector('[data-lead-concept]');
+    concept.hidden = !story;
+    concept.textContent = story ? '学懂：' + lesson.title : '';
+    card.querySelector('[data-lead-meta]').textContent = story
+      ? `${picked.date === today ? '' : '往期素材 · '}${story.published_at.slice(0, 16)} · ${story.publisher}`
+      : '入门微课 · 从认识指数开始';
+    const source = card.querySelector('[data-lead-source]');
+    source.hidden = !story;
+    if (story) source.href = story.url;
+    else source.removeAttribute('href');
+    const action = card.querySelector('[data-lead-action]');
+    action.textContent = story ? '让肥肥讲懂' : '开始学习';
+    action.onclick = () => {
+      if (story) openChat(story, lesson);
+      else window.dispatchEvent(new CustomEvent('feifei:open-learning', {detail:{lessonId:lesson.id}}));
+    };
+  }
+}
+
 function showFlash(index) {
   const item = visibleFlashItems()[index];
   if (!item) return;
@@ -1100,6 +1140,7 @@ function render() {
     renderSectors();
   }
   paintFlash();
+  renderLearningLead();
   renderPetMarket();
   renderArchive();
   paintDailyEntry();
@@ -1117,13 +1158,15 @@ function renderPetAppearance(id, value) {
   svg.setAttribute('preserveAspectRatio','xMidYMid meet');
   svg.setAttribute('aria-hidden','true');
   const draw=(tag,attrs)=>{const el=document.createElementNS(NS,tag);for(const [k,v] of Object.entries(attrs))el.setAttribute(k,String(v));svg.append(el);return el;};
-  if (!['small','round','large'].includes(id)) id='small';
+  const registry = window.FEIFEI_LEARNING_CORE.petById;
+  const pet = registry.get(id) || registry.get('small');
+  id = pet.id;
   if (!['good','bad','uncertain'].includes(value)) value='uncertain';
-  const body=id==='small'?value:'growth-'+id;
-  const artwork = draw('image',{href:'assets/pig/'+body+'.png',x:0,y:0,width:2560,height:2040});
+  const body=id==='small'?value+'.png':pet.image;
+  const artwork = draw('image',{href:'assets/pig/'+body,x:0,y:0,width:2560,height:2040});
   // Absolute URL also works for the bundled file: page in the native desktop.
-  artwork.setAttribute('href',new URL('assets/pig/'+body+'.png',document.baseURI).href);
-  if(id==='small')return svg;
+  artwork.setAttribute('href',new URL('assets/pig/'+body,document.baseURI).href);
+  if(id==='small'||pet.theme)return svg;
   const eyes=id==='round'?[[772,1118],[1138,1192]]:[[782,1107],[1137,1181]];
   const colors=id==='round'?['#facab5','#fcd5c4']:['#fce0d1','#fde2d4'];
   if(value==='good') {
@@ -1142,10 +1185,10 @@ function renderPetAppearance(id, value) {
 window.FEIFEI_PET_RENDER = renderPetAppearance;
 window.addEventListener('feifei:appearance-change',event=>{
   if(native)return;
-  if(['small','round','large'].includes(event.detail?.id)){selectedAppearance=event.detail.id;setMood(mood);}
+  if(window.FEIFEI_LEARNING_CORE.petById.has(event.detail?.id)){selectedAppearance=event.detail.id;setMood(mood);}
 });
 window.onNativeAppearance = id => {
-  if(native&&['small','round','large'].includes(id)){selectedAppearance=id;setMood(mood);}
+  if(native&&window.FEIFEI_LEARNING_CORE.petById.has(id)){selectedAppearance=id;setMood(mood);}
 };
 function setMood(value, message) {
   if (!moods[value]) return;
@@ -1417,7 +1460,7 @@ $('#close-card').onclick = () => toggleCard(false);
 if (native) $('#chat-input').addEventListener('pointerdown', () => bridge('chatFocus'));
 $('#pet-chat-back').onclick = () => {
   setPetChat(false);
-  $('.pet-reading').focus({preventScroll:true});
+  $('#pet-card [data-lead-action]').focus({preventScroll:true});
 };
 $('#pet-chat-web').onclick = () => {
   if (native) bridge('web', {view:'reading'});
@@ -1691,13 +1734,21 @@ function applyMarketMood() {
   const word = $('#temp-word');
   const detail = $('#temp-detail');
   const issue = snapshotIssue(rows);
+  const {mood: tone, label} = issue ? {mood: 'uncertain', label: '—'} : marketMood(rows);
+  const heroPig = $('.today-learning-lead .learning-lead-art img');
+  if (heroPig) {
+    if (heroPig.dataset.marketMood !== tone) {
+      heroPig.src = `assets/pig/${tone}.png?v=tone-20261128`;
+      heroPig.dataset.marketMood = tone;
+    }
+    heroPig.alt = issue ? '肥肥，行情待更新' : moods[tone].alt;
+  }
   if (issue) {
     if (word) { word.textContent = '—'; word.className = ''; }
     if (detail) detail.textContent = issue;
     setMood('uncertain', '行情待更新');
     return;
   }
-  const {mood: tone, label} = marketMood(rows);
   if (word) { word.textContent = label; word.className = tone; }
   if (detail) {
     detail.textContent = rows.map((quote) => {

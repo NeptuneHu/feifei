@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),out=join(root,'deploy/assets');
 const files=['index.html','app.html','app.js','auth.js','chat.js','learning.js','learning-core.js','learning-data.js','market-data.js','motion.js','styles.css','v2.css','landing.css','landing.js','motion.css','learning.css','auth.css','forum.js','forum.css','graph-core.js','graph.js','graph.css','data/brief.js','data/archive.js','data/archive.json','data/daily-status.json','data/sectors.js','data/sectors.json','data/trade-dates.json','assets/pig/good.png','assets/pig/bad.png','assets/pig/uncertain.png','assets/pig/growth-small.png','assets/pig/growth-round.png','assets/pig/growth-large.png'];
+files.push('assets/pig/costume-flower.png','assets/pig/costume-orange.png','assets/pig/costume-lion.png');
 await rm(out,{recursive:true,force:true});
 await mkdir(out,{recursive:true});
 for(const file of files){const target=join(out,file);await mkdir(join(target,'..'),{recursive:true});await cp(join(root,'public',file),target);}

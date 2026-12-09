@@ -1,6 +1,32 @@
 import Foundation
 import SQLite3
 
+struct PetWardrobe {
+    static let looks = [
+        ("small", "小小猪"), ("round", "圆滚滚猪"), ("large", "大肥猪"),
+        ("flower", "花环猪"), ("orange", "橘子猪"), ("lion", "狮子猪")
+    ]
+    static let names = Dictionary(uniqueKeysWithValues: looks)
+    private(set) var selected: String
+    private(set) var unlocked: Set<String>
+
+    init(_ saved: [String: Any]? = nil, legacy: String? = nil) {
+        let id = saved?["id"] as? String ?? legacy ?? "small"
+        selected = Self.names[id] == nil ? "small" : id
+        unlocked = Set((saved?["unlocked"] as? [String] ?? []).filter { Self.names[$0] != nil })
+        unlocked.formUnion(["small", "flower", selected])
+    }
+
+    mutating func choose(_ id: String, synced: Bool = false) -> Bool {
+        guard Self.names[id] != nil, synced || unlocked.contains(id) else { return false }
+        unlocked.insert(id)
+        selected = id
+        return true
+    }
+
+    var saved: [String: Any] { ["id": selected, "unlocked": unlocked.sorted()] }
+}
+
 /// On-device data. No account passwords, tokens or API keys are stored here.
 final class PetDatabase {
     private var db: OpaquePointer?

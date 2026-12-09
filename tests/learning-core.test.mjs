@@ -9,6 +9,21 @@ const {chapters, lessons} = globalThis.FEIFEI_LEARNING_DATA;
 const core = globalThis.FEIFEI_LEARNING_CORE;
 const stateAt = count => ({completed: lessons.slice(0, count).map(lesson => lesson.id)});
 
+test('首屏优先选择有来源、日期有效且能匹配微课的新闻', () => {
+  const news = (title, day, url = 'https://finance.eastmoney.com/a/1234.html', summary = '') =>
+    ({title, published_at:day + ' 10:00:00', url, summary});
+  const older = news('今日公布实际 GDP', '2026-12-07');
+  const informative = news('美联储公布新决定', '2026-12-08', 'https://finance.eastmoney.com/a/5678.html', '政策会议宣布降息。');
+  const noConcept = news('组织者预计纪念活动早于预期结束', '2026-12-08');
+  const noLink = news('上证指数上涨', '2026-12-08', '');
+  const future = news('美联储公布加息决定', '2026-12-09');
+  const picked = core.pickStoryForLearning([older, future, noConcept, noLink, informative], '2026-12-08');
+  assert.equal(picked.lesson.id, 'interest');
+  assert.equal(picked.story, informative);
+  assert.equal(core.pickStoryForLearning([older, noConcept], '2026-12-08').story, older);
+  assert.equal(core.pickStoryForLearning([noLink, noConcept, future], '2026-12-08'), null);
+});
+
 test('30 节知识点分为五章，每课都有例子、练习、解释和真实格式的参考链接', () => {
   assert.equal(chapters.length, 5);
   assert.equal(lessons.length, 30);

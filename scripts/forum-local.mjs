@@ -16,7 +16,7 @@ export function createLocalForum({storePath=defaultPath,authHandler=handleAuth,m
     if(storePath!==':memory:')chmodSync(storePath,0o600);
     conn.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=2000;');
     const version=conn.prepare('PRAGMA user_version').get().user_version;
-    const migrations=['0001_initial.sql','0002_request_limits.sql','0003_wardrobe.sql','0004_forum.sql','0005_brief_discussions.sql','0006_forum_moderation.sql'];
+    const migrations=['0001_initial.sql','0002_request_limits.sql','0003_wardrobe.sql','0004_forum.sql','0005_brief_discussions.sql','0006_forum_moderation.sql','0007_wardrobe_themes.sql'];
     for(let i=version;i<migrations.length;i++){
       conn.exec('BEGIN');
       try{conn.exec(readFileSync(new URL('../backend/migrations/'+migrations[i],import.meta.url),'utf8'));conn.exec('PRAGMA user_version='+String(i+1));conn.exec('COMMIT');}

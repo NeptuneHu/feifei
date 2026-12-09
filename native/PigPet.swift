@@ -32,6 +32,8 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     var loadingArchive = false
     var pendingAppearance: String?
     var readyForAppearance = false
+    var wardrobe = PetWardrobe()
+    let wardrobeMenu = NSMenu()
     var scale: CGFloat = 1
     var cardOpen = false
     var cardPixelHeight: CGFloat = 460
@@ -72,9 +74,9 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
             let script = "window.FEIFEI_NATIVE_PREFS = " + json.replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029") + ";"
             config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        let savedAppearance = database?.setting("appearance")?["id"] as? String
-            ?? UserDefaults.standard.string(forKey: "selectedPet") ?? "small"
-        let appearance = ["small","round","large"].contains(savedAppearance) ? savedAppearance : "small"
+        wardrobe = PetWardrobe(database?.setting("appearance") ?? UserDefaults.standard.dictionary(forKey: "petWardrobe"),
+                               legacy: UserDefaults.standard.string(forKey: "selectedPet"))
+        let appearance = wardrobe.selected
         config.userContentController.addUserScript(WKUserScript(source: "window.FEIFEI_NATIVE_APPEARANCE = '\(appearance)';", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController.add(self, name: "pet")
         web = WKWebView(frame: .zero, configuration: config)
@@ -115,6 +117,14 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
         add(menu, "打开简报", #selector(openWeb))
         add(menu, "显示或隐藏", #selector(togglePet))
         add(menu, "恢复位置与大小", #selector(resetPet))
+        let appearance = NSMenuItem(title: "肥肥衣柜", action: nil, keyEquivalent: "")
+        wardrobeMenu.autoenablesItems = false
+        for (id, name) in PetWardrobe.looks {
+            add(wardrobeMenu, name, #selector(chooseWardrobeItem(_:))).representedObject = id
+        }
+        appearance.submenu = wardrobeMenu
+        menu.addItem(appearance)
+        updateWardrobeMenu()
         floatItem = add(menu, "始终置顶", #selector(toggleFloat))
         floatItem.state = .on
         loginItem = add(menu, "开机启动", #selector(toggleLogin))
@@ -657,7 +667,7 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
                   parts.scheme == appearanceScheme, parts.host == "wardrobe", parts.path == "/select",
                   parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
                   let items = parts.queryItems, items.count == 1, items[0].name == "pig",
-                  let id = items[0].value, ["small","round","large"].contains(id) else { continue }
+                  let id = items[0].value, PetWardrobe.names[id] != nil else { continue }
             pendingAppearance = id
         }
         applyPendingAppearance()
@@ -666,29 +676,48 @@ final class PetController: NSObject, NSApplicationDelegate, WKScriptMessageHandl
     func applyPendingAppearance() {
         guard readyForAppearance, let id = pendingAppearance else { return }
         pendingAppearance = nil
-        let names = ["small":"小小猪", "round":"圆滚滚猪", "large":"大肥猪"]
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "更换桌宠为\(names[id] ?? "小小猪")？"
+        alert.messageText = "更换桌宠为\(PetWardrobe.names[id] ?? "小小猪")？"
         alert.informativeText = "确认将网页里选择的小猪同步到这台 Mac。"
         alert.addButton(withTitle: "确认换装")
         alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if database?.saveSetting("appearance", value: ["id": id]) != true {
-            UserDefaults.standard.set(id, forKey: "selectedPet")
-        }
-        // Update script for a future WKWebView reload as well as the live image.
-        web.callAsyncJavaScript("window.FEIFEI_NATIVE_APPEARANCE = id; window.onNativeAppearance(id)", arguments: ["id":id], in:nil, in:.page, completionHandler:nil)
+        guard alert.runModal() == .alertFirstButtonReturn, wardrobe.choose(id, synced: true) else { return }
+        saveWardrobe()
         window.orderFrontRegardless()
+    }
+
+    @objc func chooseWardrobeItem(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String, wardrobe.choose(id) else { return }
+        saveWardrobe()
+        window.orderFrontRegardless()
+    }
+
+    func updateWardrobeMenu() {
+        for item in wardrobeMenu.items {
+            guard let id = item.representedObject as? String else { continue }
+            item.isEnabled = wardrobe.unlocked.contains(id)
+            item.state = wardrobe.selected == id ? .on : .off
+        }
+    }
+
+    func saveWardrobe() {
+        if database?.saveSetting("appearance", value: wardrobe.saved) != true {
+            UserDefaults.standard.set(wardrobe.saved, forKey: "petWardrobe")
+        }
+        updateWardrobeMenu()
+        publishAppearance()
+    }
+
+    func publishAppearance() {
+        web.callAsyncJavaScript("window.FEIFEI_NATIVE_APPEARANCE = id; window.onNativeAppearance?.(id)",
+            arguments: ["id":wardrobe.selected], in:nil, in:.page, completionHandler:nil)
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         publishLoginStatus()
         readyForAppearance = true
-        if let id = database?.setting("appearance")?["id"] as? String ?? UserDefaults.standard.string(forKey: "selectedPet"),
-           ["small","round","large"].contains(id) {
-            web.callAsyncJavaScript("window.onNativeAppearance(id)", arguments: ["id":id], in:nil, in:.page, completionHandler:nil)
-        }
+        publishAppearance()
         applyPendingAppearance()
     }
 

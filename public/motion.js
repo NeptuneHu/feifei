@@ -118,44 +118,17 @@ window.FEIFEI_MOTION = (() => {
       ring.remove();
     });
   }
-  // JellyRadio: horizontal swell arrives before vertical swell; neighbours yield.
-  function response(t, stiffness, mass, bounce) {
-    if (t <= 0) return 0;
-    const omega = Math.sqrt(stiffness / mass);
-    const zeta = 1 - bounce;
-    const damped = omega * Math.sqrt(1 - zeta * zeta);
-    return 1 - Math.exp(-zeta * omega * t) * (Math.cos(damped * t) + zeta * omega / damped * Math.sin(damped * t));
-  }
   function jellyIndices(name, animate = false) {
     const cards = [...document.querySelectorAll('.index-card')];
     const chosen = Math.max(0, cards.findIndex(card => card.querySelector('[data-pick]')?.dataset.pick === name));
-    const push = (cards[chosen]?.offsetWidth || 220) * .1 / 2 + 6;
     cards.forEach((card, index) => {
       const hit = card.querySelector('[data-pick]');
       const selected = index === chosen;
-      const far = Math.abs(index - chosen);
-      const matrix = new DOMMatrixReadOnly(getComputedStyle(card).transform);
-      const from = {x: matrix.m41, sx: matrix.a, sy: matrix.d};
-      const to = {x: Math.sign(index - chosen) * push, sx: selected ? 1.1 : .97, sy: selected ? 1.1 : .97};
-      const running = active.has(card);
-      active.get(card)?.cancel();
       card.classList.toggle('focus', selected);
-      hit?.setAttribute('aria-checked', String(selected));
-      if (hit) hit.tabIndex = selected ? 0 : -1;
-      const transform = p => `translateX(${p.x}px) scale(${p.sx},${p.sy})`;
-      card.style.transform = transform(to);
-      if (!animate || calm()) return;
-      const delay = running ? 0 : far * .022;
-      const k = 580 * (1 - .12 * Math.min(far, 3));
-      const frames = Array.from({length: 55}, (_, frame) => {
-        const t = frame / 54 * .9 - delay;
-        const x = response(t, k, .9, .25);
-        const sx = response(t, k * 1.24, .8, .55);
-        const sy = response(t - .05, k * .86, .95, .25);
-        return {transform: transform({x: from.x + (to.x - from.x) * x, sx: from.sx + (to.sx - from.sx) * sx, sy: from.sy + (to.sy - from.sy) * sy})};
-      });
-      frames[frames.length - 1] = {transform: transform(to)};
-      play(card, frames, {duration: 900, easing: 'linear'});
+      if (!hit) return;
+      hit.setAttribute('aria-checked', String(selected));
+      hit.tabIndex = selected ? 0 : -1;
+      if (selected && animate) play(hit, [{scale: '.98'}, {scale: '1'}], {duration: 200});
     });
   }
   function selectIndex(name, update) {
@@ -167,7 +140,6 @@ window.FEIFEI_MOTION = (() => {
     active.forEach((animation) => animation.cancel());
     active.clear();
   }
-  // Scale is independent from transform, so list and JellyRadio motion still work.
   document.addEventListener('click', (event) => {
     const button = event.target.closest('button,a.button,a.nav-link,.side-download,input[role="switch"]');
     if (!button || button.disabled || button.id === 'floating-pig' || button.matches('.index-hit')) return;

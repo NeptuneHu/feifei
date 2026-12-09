@@ -26,12 +26,12 @@
     if (!item) return null;
     const title = clean(item.title || item.summary, 180);
     const summary = clean(item.summary || item.text, 600);
-    return title || summary ? {title, summary, publishedAt: clean(item.publishedAt || item.published_at, 80), url: safeNewsUrl(item.url)} : null;
+    return title || summary ? {title, summary, publishedAt: clean(item.publishedAt || item.published_at, 80), url: safeNewsUrl(item.url), lessonId: clean(item.lessonId, 48)} : null;
   }
   function restore() {
     try {
       const saved = JSON.parse(sessionStorage.getItem(storageKey()) || 'null');
-      const messages = Array.isArray(saved?.messages) ? saved.messages.filter(m => ['user', 'assistant'].includes(m?.role) && typeof m.content === 'string' && m.content.trim()).slice(-40).map(m => ({role: m.role, content: clean(m.content, m.role === 'user' ? LIMIT : 2200), sources: Array.isArray(m.sources) ? m.sources.slice(0, 8) : [], context: m.context, question: clean(m.question, LIMIT), noteId: m.noteId})).filter(m => m.content) : [];
+      const messages = Array.isArray(saved?.messages) ? saved.messages.filter(m => ['user', 'assistant'].includes(m?.role) && typeof m.content === 'string' && m.content.trim()).slice(-40).map(m => ({role: m.role, content: clean(m.content, m.role === 'user' ? LIMIT : 2200), sources: Array.isArray(m.sources) ? m.sources.slice(0, 8) : [], context: m.context, question: clean(m.question, LIMIT), noteId: m.noteId, lessonId: clean(m.lessonId, 48)})).filter(m => m.content) : [];
       return {messages, selected: normalizeNews(saved?.selected), closeDate: saved?.closeDate ?? null};
     } catch { return {messages: [], selected: null, closeDate: null}; }
   }
@@ -233,7 +233,9 @@
       if (message.role === 'assistant') {
         const evidence = sourceList(message.sources, message.context);
         if (evidence.children.length) bubble.append(evidence);
-        const related = window.FEIFEI_LEARN?.findRelated(message.content, 2) || [];
+        const featuredLesson = window.FEIFEI_LEARNING_CORE?.byId.get(message.lessonId);
+        const discovered = window.FEIFEI_LEARN?.findRelated(message.content, 2) || [];
+        const related = featuredLesson ? [featuredLesson, ...discovered.filter(lesson => lesson.id !== featuredLesson.id)].slice(0, 2) : discovered;
         if (related.length) {
           const panel = node('div', 'chat-related');
           panel.append(node('p', null, '顺便学懂这个知识点'));
@@ -266,7 +268,7 @@
       const error = node('div', 'chat-error'); error.setAttribute('role', 'status');
       error.append(node('p', null, failed));
       if (retryPayload) {
-        const button = node('button', 'chat-retry', '重试'); button.type = 'button'; button.onclick = () => requestReply(retryPayload);
+        const button = node('button', 'chat-retry', '重试'); button.type = 'button'; button.onclick = () => requestReply(retryPayload?.body, retryPayload?.lessonId);
         error.append(button);
       }
       output.append(error);
@@ -285,21 +287,22 @@
   }
   function makePayload() {
     const recent = messages.slice(-9).map(({role, content}) => ({role, content}));
-    const payload = {messages: recent, selectedNews: selected};
+    const {lessonId: _lessonId, ...news} = selected || {};
+    const payload = {messages: recent, selectedNews: selected ? news : null};
     if (closeDate) payload.closeDate = closeDate;
     const encoder = new TextEncoder();
     while (recent.length > 1 && encoder.encode(JSON.stringify(payload)).byteLength > 22_000) recent.shift();
     return payload;
   }
-  async function requestReply(payload) {
+  async function requestReply(payload, lessonId = selected?.lessonId) {
     if (busy || !payload) return;
     const generation = accountGeneration;
-    busy = true; failed = ''; retryPayload = payload; render();
+    busy = true; failed = ''; retryPayload = {body:payload, lessonId}; render();
     try {
       const {ok, data} = await requestChat(payload);
       if (generation !== accountGeneration) return;
       if (!ok || !data?.ok || !clean(data.answer, 2200)) throw new Error(data?.message || '看盘接口暂不可用。若刚更新本地代码，请先重启预览服务。');
-      messages.push({role: 'assistant', question:payload.messages.at(-1).content, content: clean(data.answer, 2200), sources: Array.isArray(data.sources) ? data.sources.slice(0, 8) : [], context: data.context});
+      messages.push({role: 'assistant', question:payload.messages.at(-1).content, content: clean(data.answer, 2200), sources: Array.isArray(data.sources) ? data.sources.slice(0, 8) : [], context: data.context, lessonId});
       messages = messages.slice(-40); retryPayload = null; persist();
     } catch (error) {
       if (generation !== accountGeneration) return;
@@ -318,13 +321,16 @@
     $('chat-length').textContent = `${input.value.length}/${LIMIT}`;
     $('chat-send').disabled = busy || !input.value.trim();
   }
-  function selectNews(item) {
+  function selectNews(item, lesson) {
     if (busy) return false;
-    selected = normalizeNews(item);
+    selected = normalizeNews({...item, lessonId:lesson?.id});
     if (!selected) return false;
     closeDate = null;
     persist(); render();
-    return send(`请用新手能听懂的话解读这条新闻：「${selected.title || selected.summary.slice(0, 100)}」。它讲了什么，为什么值得关注？`);
+    const headline = selected.title || selected.summary.slice(0, 100);
+    return send(lesson
+      ? `请根据这条新闻的摘录：「${headline}」，用新手能听懂的话讲解与课程「${lesson.title}」相关的财经概念，再说明这个概念和新闻有什么关系。`
+      : `请用新手能听懂的话解读这条新闻：「${headline}」。它讲了什么，为什么值得关注？`);
   }
   function init() {
     if (initialized || !$('chat-form')) return;

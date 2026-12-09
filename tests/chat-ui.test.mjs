@@ -19,7 +19,7 @@ class Element {
 }
 
 const source = await readFile(new URL('../chat.js', import.meta.url), 'utf8');
-async function mount(responses, learning = null, native = false) {
+async function mount(responses, learning = null, native = false, core = null) {
   const ids = ['chat-thread', 'chat-messages', 'chat-welcome', 'chat-selection', 'chat-selection-title', 'chat-selection-time', 'chat-send', 'chat-input', 'chat-new', 'chat-clear-selection', 'chat-status', 'chat-form', 'chat-length',
     'chat-notes-open','chat-note-status','chat-notes','chat-notes-status','chat-notes-list'];
   const elements = Object.fromEntries(ids.map(id => [id, new Element()]));
@@ -28,7 +28,8 @@ async function mount(responses, learning = null, native = false) {
   const storage = new Map();
   const events = [];
   const winEvents = {};
-  const window = {FEIFEI_LEARN: learning, dispatchEvent: event => events.push(event),addEventListener:(type,fn)=>(winEvents[type]||=[]).push(fn)};
+  const window = {FEIFEI_LEARN: learning, FEIFEI_LEARNING_CORE:core,
+    dispatchEvent: event => events.push(event),addEventListener:(type,fn)=>(winEvents[type]||=[]).push(fn)};
   if (native) {
     window.webkit = {messageHandlers: {pet: {postMessage(message) {
       requests.push(message);
@@ -117,6 +118,24 @@ test('选择新闻会自动发送解读请求，失败可重试而不重复增�
   assert.match(ui.elements['chat-messages'].text, /按摘录解释政策/);
   ui.elements['chat-clear-selection'].fire('click');
   assert.equal(ui.elements['chat-selection'].hidden, true);
+});
+
+test('首屏解读以关联微课为目标，重试后仍可打开对应课程', async () => {
+  const lesson = {id:'interest',title:'利率是什么意思？'};
+  const learning = {findRelated:()=>[],getState:()=>({completed:[]})};
+  const ui = await mount([{status:502,body:{ok:false,message:'暂时不可用'}},
+    {body:{ok:true,answer:'它改变的是借钱的成本。'}}], learning, false, {byId:new Map([[lesson.id,lesson]])});
+  ui.chat.selectNews({title:'美联储公布降息决定',summary:'新利率区间已经公布。',url:'https://finance.eastmoney.com/a/1234.html'}, lesson);
+  await ui.settle();
+  assert.match(ui.requests[0].payload.messages[0].content,/利率是什么意思/);
+  assert.equal(ui.requests[0].payload.selectedNews.lessonId,undefined);
+  ui.elements['chat-clear-selection'].fire('click');
+  ui.elements['chat-messages'].children.find(child=>child.className==='chat-error').children.find(child=>child.tagName==='BUTTON').onclick();
+  await ui.settle();
+  const assistant = ui.elements['chat-messages'].children.find(turn=>turn.className==='chat-turn chat-assistant');
+  assistant.children.find(child=>child.className==='chat-bubble')
+    .children.find(child=>child.className==='chat-related').children[1].onclick();
+  assert.equal(ui.events[0].detail.lessonId,'interest');
 });
 
 

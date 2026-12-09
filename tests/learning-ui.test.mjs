@@ -147,6 +147,8 @@ test('拖动成长预览只改变展示体型，不改变实际金币、课程�
 test('衣柜锁定阶段不可选择，已解锁形象可切换且刷新后保留',()=>{
   const first=mount();
   assert.equal(first.learn.getSelectedPet(),'small');
+  assert.equal(first.learn.selectPet('flower'),true);
+  assert.equal(first.learn.selectPet('orange'),false);
   assert.equal(first.learn.selectPet('large'),false);
   const progress={completed:['stock','index','etf','change','volume','candle']};
   first.changeAccount({id:'wardrobe-user'},progress);
@@ -155,12 +157,13 @@ test('衣柜锁定阶段不可选择，已解锁形象可切换且刷新后保�
   const state=first.learn.getState();
   assert.ok(state.completed.length>=5);
   {
-    assert.equal(first.learn.selectPet('round'),true);
-    assert.equal(first.learn.getSelectedPet(),'round');
+    assert.equal(first.learn.selectPet('orange'),true);
+    assert.equal(first.learn.getSelectedPet(),'orange');
+    assert.equal(first.learn.selectPet('lion'),false);
     const second=mount({stored:first.stored});
     second.changeAccount({id:'wardrobe-user'},progress);
-    assert.equal(second.learn.getSelectedPet(),'round');
+    assert.equal(second.learn.getSelectedPet(),'orange');
     second.changeAccount(null,null);
-    assert.equal(second.learn.getSelectedPet(),'small');
+    assert.equal(second.learn.getSelectedPet(),'flower');
   }
 });

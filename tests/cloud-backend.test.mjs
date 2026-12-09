@@ -6,9 +6,10 @@ import {handleCloudAuth,reserveAI} from '../backend/cloud-auth.mjs';
 import {runCloudDaily,archiveResponse,dailyStatusResponse} from '../backend/cloud-daily.mjs';
 import worker from '../backend/worker.mjs';
 
-function dbFixture(){
+function dbFixture({withThemes=true}={}){
   const conn=new DatabaseSync(':memory:');
   for(const name of ['0001_initial.sql','0002_request_limits.sql','0003_wardrobe.sql','0004_forum.sql','0005_brief_discussions.sql','0006_forum_moderation.sql'])conn.exec(readFileSync(new URL('../backend/migrations/'+name,import.meta.url),'utf8'));
+  if(withThemes)conn.exec(readFileSync(new URL('../backend/migrations/0007_wardrobe_themes.sql',import.meta.url),'utf8'));
   const db={
     prepare(sql){return {bind(...args){return {
       async first(){return conn.prepare(sql).get(...args)||null;},
@@ -70,8 +71,8 @@ test('云端入口回落静态网页并拒绝未配置的API',async()=>{
   assert.equal((await worker.fetch(req('/data/archive.json'),{ASSETS:assets})).status,503);
 });
 
-test('云端衣柜仅接受已解锁形象，账号隔离且跨会话保存',async t=>{
-  const {db,conn}=dbFixture();t.after(()=>conn.close());const env=envFor(db);
+test('云端衣柜迁移保留旧选择，新主题按课程解锁并跨会话保存',async t=>{
+  const {db,conn}=dbFixture({withThemes:false});t.after(()=>conn.close());const env=envFor(db);
   const call=(action,body,cookie)=>handleCloudAuth(req('/api/auth/'+action,body,cookie),env,clock);
   const password='classroom-wardrobe-test';
   const r=await call('register',{username:'衣柜测试',password});
@@ -84,7 +85,14 @@ test('云端衣柜仅接受已解锁形象，账号隔离且跨会话保存',asy
   assert.equal((await call('appearance',{accountId:a.user.id,pet:'large'},c)).status,403);
   assert.equal((await call('appearance',{accountId:a.user.id,pet:'round'},c)).status,200);
   assert.equal((await(await call('session',null,c)).json()).appearance,'round');
-  assert.equal((await(await call('login',{username:'衣柜测试',password})).json()).appearance,'round');
+  conn.exec(readFileSync(new URL('../backend/migrations/0007_wardrobe_themes.sql',import.meta.url),'utf8'));
+  assert.equal((await(await call('session',null,c)).json()).appearance,'round');
+  assert.equal((await call('appearance',{accountId:a.user.id,pet:'orange'},c)).status,200);
+  assert.equal((await call('appearance',{accountId:a.user.id,pet:'lion'},c)).status,403);
+  const more=globalThis.FEIFEI_LEARNING_DATA.lessons.slice(0,10).map(x=>x.id);
+  assert.equal((await call('progress',{accountId:a.user.id,progress:{completed:more}},c)).status,200);
+  assert.equal((await call('appearance',{accountId:a.user.id,pet:'lion'},c)).status,200);
+  assert.equal((await(await call('login',{username:'衣柜测试',password})).json()).appearance,'lion');
   await call('logout',{},c);
   assert.equal((await call('appearance',{accountId:a.user.id,pet:'small'},c)).status,401);
 });

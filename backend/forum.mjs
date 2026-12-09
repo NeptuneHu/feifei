@@ -14,7 +14,7 @@ const profileSQL=`a.username,COALESCE(ls.selected_pet,'small') AS appearance,
   (SELECT COUNT(*) FROM lesson_progress lp WHERE lp.account_id=a.id) AS coins`;
 function profile(row) {
   const pet=core.petStyles.find(p=>p.id===row.appearance&&row.coins>=p.min)||core.petStyles[0];
-  return {username:row.username,appearance:pet.id,coins:Number(row.coins)||0,stage:core.petStyles.filter(p=>row.coins>=p.min).at(-1)?.name||'小小猪'};
+  return {username:row.username,appearance:pet.id,coins:Number(row.coins)||0,stage:core.stages.filter(stage=>row.coins>=stage.min).at(-1)?.name||'小小猪'};
 }
 function post(row,viewer){
   return {id:row.id,briefDate:row.brief_date||null,category:row.category,title:row.title,body:row.body,createdAt:row.created_at,updatedAt:row.updated_at,

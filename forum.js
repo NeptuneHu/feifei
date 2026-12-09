@@ -20,8 +20,8 @@
   }
   function authorView(author){
     const box=node('div','forum-author'),img=node('img','forum-avatar');
-    const pet=['small','round','large'].includes(author.appearance)?author.appearance:'small';
-    img.src='assets/pig/growth-'+pet+'.png';img.alt='';
+    const pets=window.FEIFEI_LEARNING_CORE.petById;
+    img.src='assets/pig/'+(pets.get(author.appearance)||pets.get('small')).image;img.alt='';
     const copy=node('div','forum-author-copy');
     copy.append(node('strong',null,author.username||'养猪员'),node('small',null,`${author.stage} · ${author.coins} 枚金币`));
     box.append(img,copy);return box;
